@@ -1167,11 +1167,10 @@ class TestVladimirEngine(unittest.TestCase):
         vlad = builds.champion_pool(self.kit, self.effects)
         kayle = builds.champion_pool(builds.load_kit("kayle"), self.effects)
         self.assertEqual(kayle, builds.DEFAULT_POOL)
-        for iid in (3040, 3042):  # Seraph's, Muramana (Actualizer left the pool)
+        for iid in (3040, 3042, 2522):  # Seraph's, Muramana, Actualizer
             self.assertIn(iid, kayle)
             self.assertNotIn(iid, vlad)
-        self.assertNotIn(2522, builds.DEFAULT_POOL)
-        self.assertEqual(len(vlad), len(builds.DEFAULT_POOL) - 2)
+        self.assertEqual(len(vlad), len(builds.DEFAULT_POOL) - 3)
         meta = builds.api_builds_meta()
         by_slug = {c["slug"]: c for c in meta["champions"]}
         self.assertEqual(by_slug["vladimir"]["pool"], vlad)
@@ -1702,9 +1701,8 @@ class TestKassadinEngine(unittest.TestCase):
 
     def test_actualizer_cost_increase_is_inert(self):
         # Mana Made Real doubles what casts cost for 8 s. With no budget to
-        # empty that changes nothing, and the item is out of the pool anyway
-        # (item-effects.json "excluded"); its amp and faster basic cooldowns
-        # are still modelled, which is why the two fights are not trivial
+        # empty that changes nothing; its amp and faster basic cooldowns are
+        # still modelled, which is why the two fights are not trivial
         free = copy.deepcopy(self.effects)
         free[2522]["manaActive"]["costIncreasePct"] = 0
         paid = self.sim(16, ["actualizer"], duration=15.0)

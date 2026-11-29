@@ -56,6 +56,12 @@ generator skips them and the item's effect key is no longer exercised here —
 `test_builds.TestKassadinEngine.test_actualizer_cost_increase_is_inert` still
 pins it. `enumerate.json`'s five runs are regenerated over the 75-item pool.
 
+Actualizer returned to the pool on 2026-11-28 (Roger's call again), making it
+76 items. Nothing was regenerated: pool membership is not a model change, and
+both files carry their own item lists, so they replay bit for bit. The next
+regeneration will pick the four skipped hand-picked builds back up and run
+`enumerate.json` over the larger pool.
+
 `survival.json`, which pinned the Survival tier's fights (Dr. Mundo builds
 against Kayle's and Kassadin's), was removed with that tier on 2026-11-10.
 Neither file above was regenerated for it: both replayed bit for bit against
