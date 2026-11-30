@@ -1,0 +1,1368 @@
+{
+ "_comment": [
+  "Per-unit cast and attack timelines for Set 19 (Prismatic Tour), transcribed from the '// Cast timeline' panel of each",
+  "TFTraits champion page (https://tftraits.com/set19/champions/<slug>/), retrieved 2026-11-30 while the set was on PBE",
+  "only. TFTraits' /cast-timelines/ index still covers Set 18 only; the Set 19 timelines exist per champion page.",
+  "TFTraits is a third party; its own disclaimer: \"not 100% accurate: they combine publicly available game data with",
+  "gameplay observation\", and every Set 19 page carries \"Set 19 is on the PBE. Names and numbers can change before",
+  "release.\" Adopted as a model rule with the standing the Set 18 file has: adopted, not verified in game.",
+  "Re-transcribe once patch 19.1 is live.",
+  "Build skew: these pages come from an older PBE build than tft/data/set19/19.1/metatft.json (rls-19.1.0.6045507,",
+  "generated 2026-11-28). TFTraits' sitemap dates every page 2026-11-21, and its unlock text still reads as Riot's",
+  "November 17 overview did (Mordekaiser at 10 Pentakill star levels, where the snapshot and the wiki have 9).",
+  "Animation lengths rarely move during PBE; bars and attack speeds do. `assumed` is what the TFTraits card states and",
+  "differs from the snapshot for Locke (30 mana, snapshot 25), Malzahar (50, snapshot 55), Mel and Xayah (0.75 attacks",
+  "per second, snapshot 0.8) and Pyke (0.9, snapshot 0.85).",
+  "TFTraits shows 0 starting mana on every Set 19 page that has a bar, although the snapshot gives 40 of those units",
+  "starting mana (TFTraits' Set 19 data carries initialMana 0 for all 94 units). Every `assumed.manaStart` is",
+  "therefore 0 and every firstCast is timed from an empty bar.",
+  "Schema and field meanings are those of tft/data/set18/cast-timing.json: seconds; attackDelay (start of an attack",
+  "until it lands) and attackRecovery (after the landing until the unit can cast or attack again) are at base attack",
+  "speed and scale with the attack animation; castAnimation, channel and effectAt never scale. manaLock reaches the",
+  "engine only under the lockRules that are a fixed time from the start of the cast (castAnimation, channel,",
+  "untilEffectEnds); effectDuration and shieldHolds (at most manaLock) follow the fight and belong to the unit's",
+  "driver, and are kept here with lockNote as the record of what the source says. No Set 19 page uses the",
+  "empoweredAttacks or none rules: the five empoweredAttacks entries here are this repository's corrections, listed",
+  "with every other one in `_corrections`. No Set 19 unit has Adaptor forms, so every entry has only `base`.",
+  "firstCast is TFTraits' own first cast of an itemless unit under the `assumed` bar, mana per attack, regen and",
+  "attacks per second. All 83 entries that have both an attack split and a cast window reproduce it under the",
+  "Set 18 rule (the attack that fills the bar casts at its unlock point) within the page's 0.01 s rounding.",
+  "noMana: TFTraits says \"This unit has no mana: its ability rides on its attacks, there is no cast window\" for the",
+  "two Manaless tanks (Kennen, Olaf) and shows no attack split for them. noCastAnimation: \"No cast animation in the",
+  "game files for this unit (passive kit)\" for Gnar, Graves, Kai'Sa, Shyvana, Twisted Fate and Yunara. Unlike the",
+  "Set 18 cases, five of those six have a real bar in the snapshot (Graves 30, Kai'Sa 30, Shyvana 100, Twisted Fate",
+  "50, Yunara 80), so the engine's flat cast rule still has to time their casts.",
+  "TFTraits times every bar as filled by attacks (10, 7 or 5 mana each), which is not how four resource kits work:",
+  "Smeech (Time: the 4 is seconds, \"Every 4 seconds, cast\"), Jhin and Gnar (Ammo: the 4 and the 3 count attacks) and",
+  "Sona (cannot attack; she gains mana every 3 seconds). Their firstCast and assumed are the record of the source, not",
+  "a reference to hold the engine to.",
+  "Values that read as placeholders or artefacts are transcribed as published and listed here, not corrected: Amumu's",
+  "0.01 s cast window and Wukong's 0.12 s; Rell's 0.02 s attack delay and 0.01 s recovery; Twisted Fate's attack",
+  "landing 1.16 s into a 1.25 s period with no recovery; Zac's effect at the very end of his window; Nunu & Willump's",
+  "effect (0.50 s) after his 0.33 s window; Mordekaiser's 60.00 s effect lock (the length of the empowered state).",
+  "attackNote marks the three units TFTraits gives no attack delay or recovery for (Jhin, Nunu & Willump, Sona)."
+ ],
+ "_corrections": [
+  {"unit": "DA_Gragas19", "field": "base.lockRule", "tftraits": "shieldHolds", "corrected": "effectDuration",
+   "why": [
+    "TFTraits' page says \"The mana lock lasts as long as the shield holds, at most 5.00 s\", but Fan Clubbing",
+    "grants no shield: the 19.1 kit has no shield calc or row and the text none. The lock's own source on",
+    "TFTraits is \"WaitForGameplayEffectRemoved\" (the effect's removal, reported by the c2a slice), so it is",
+    "the effect-long lock over the ability's Duration (5 s, the same 5.00 s). The driver holds it with",
+    "hold_mana(Duration) from the landing. manaLock and lockNote stay as TFTraits published them. No engine",
+    "change: neither rule is a fixed one, so manaLock never reached the engine."
+   ]},
+  {"unit": "DA_Ashe19", "field": "base.lockRule", "tftraits": "castAnimation", "corrected": "empoweredAttacks",
+   "why": [
+    "A \"next N attacks\" kit. TFTraits marks every such Set 18 unit empoweredAttacks (Xayah,",
+    "Murkwolf, Shen, Azir, Nidalee) and no Set 19 unit at all, so its castAnimation entry is read as",
+    "the source's gap, not a statement. The driver locks mana from the cast until the last",
+    "empowered attack (Set 19's rule, driver guide section 3). The engine's own window is unchanged:",
+    "manaLock equals castAnimation here, which is the length of the window either way."
+   ]},
+  {"unit": "DA_Briar19", "field": "base.lockRule", "tftraits": "castAnimation", "corrected": "empoweredAttacks",
+   "why": [
+    "A \"next N attacks\" kit. TFTraits marks every such Set 18 unit empoweredAttacks (Xayah,",
+    "Murkwolf, Shen, Azir, Nidalee) and no Set 19 unit at all, so its castAnimation entry is read as",
+    "the source's gap, not a statement. The driver locks mana from the cast until the last",
+    "empowered attack (Set 19's rule, driver guide section 3). The engine's own window is unchanged:",
+    "manaLock equals castAnimation here, which is the length of the window either way."
+   ]},
+  {"unit": "DA_Vayne19", "field": "base.lockRule", "tftraits": "castAnimation", "corrected": "empoweredAttacks",
+   "why": [
+    "A \"next N attacks\" kit. TFTraits marks every such Set 18 unit empoweredAttacks (Xayah,",
+    "Murkwolf, Shen, Azir, Nidalee) and no Set 19 unit at all, so its castAnimation entry is read as",
+    "the source's gap, not a statement. The driver locks mana from the cast until the last",
+    "empowered attack (Set 19's rule, driver guide section 3). The engine's own window is unchanged:",
+    "manaLock equals castAnimation here, which is the length of the window either way."
+   ]},
+  {"unit": "DA_Graves19", "field": "base.lockRule", "tftraits": null, "corrected": "empoweredAttacks",
+   "why": [
+    "A \"next N attacks\" kit with no cast animation on TFTraits (noCastAnimation) and so no lock",
+    "rule at all. The rule is added for the driver's lock from the cast until the last empowered",
+    "attack (Set 19's rule, driver guide section 3); the engine keeps the flat cast rules, since",
+    "the entry still has no cast animation."
+   ]},
+  {"unit": "DA_TwistedFate19", "field": "base.lockRule", "tftraits": null, "corrected": "empoweredAttacks",
+   "why": [
+    "A \"next N attacks\" kit with no cast animation on TFTraits (noCastAnimation) and so no lock",
+    "rule at all. The rule is added for the driver's lock from the cast until the last empowered",
+    "attack (Set 19's rule, driver guide section 3); the engine keeps the flat cast rules, since",
+    "the entry still has no cast animation."
+   ]}
+ ],
+ "source": "https://tftraits.com/set19/champions/",
+ "retrieved": "2026-11-30",
+ "units": {
+  "DA_19_Ahri": {
+   "name": "Ahri",
+   "source": "https://tftraits.com/set19/champions/ahri/",
+   "base": {
+    "castAnimation": 0.94,
+    "effectAt": 0.52,
+    "manaLock": 0.94,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.16,
+    "attackRecovery": 0.34,
+    "firstCast": 4.25,
+    "assumed": {"manaStart": 0, "mana": 30, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.8}
+   }
+  },
+  "DA_AkaliKDA19": {
+   "name": "K/DA Akali",
+   "source": "https://tftraits.com/set19/champions/kda-akali/",
+   "base": {
+    "castAnimation": 1.02,
+    "effectAt": 0.37,
+    "manaLock": 1.02,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.4,
+    "attackRecovery": 0.07,
+    "firstCast": 5.18,
+    "assumed": {"manaStart": 0, "mana": 45, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.85}
+   }
+  },
+  "DA_Akali_TrueDamage19": {
+   "name": "True Damage Akali",
+   "source": "https://tftraits.com/set19/champions/true-damage-akali/",
+   "base": {
+    "castAnimation": 1.0,
+    "effectAt": 0.04,
+    "manaLock": 2.04,
+    "lockRule": "untilEffectEnds",
+    "lockNote": "Mana locked until the ability's effect ends, 2.04 s after the cast starts.",
+    "attackDelay": 0.25,
+    "attackRecovery": 0.2,
+    "firstCast": 4.89,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.9}
+   }
+  },
+  "DA_Alistar19": {
+   "name": "Alistar",
+   "source": "https://tftraits.com/set19/champions/alistar/",
+   "base": {
+    "castAnimation": 1.15,
+    "effectAt": 0.63,
+    "manaLock": 1.15,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.27,
+    "attackRecovery": 0.34,
+    "firstCast": 46.77,
+    "assumed": {"manaStart": 0, "mana": 155, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Alune19": {
+   "name": "Alune",
+   "source": "https://tftraits.com/set19/champions/alune/",
+   "base": {
+    "castAnimation": 1.3,
+    "effectAt": 0.96,
+    "manaLock": 1.3,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.29,
+    "attackRecovery": 0.24,
+    "firstCast": 8.53,
+    "assumed": {"manaStart": 0, "mana": 65, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Amumu19": {
+   "name": "Amumu",
+   "source": "https://tftraits.com/set19/champions/amumu/",
+   "base": {
+    "castAnimation": 0.01,
+    "manaLock": 0.01,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.78,
+    "attackRecovery": 0.45,
+    "firstCast": 36.62,
+    "assumed": {"manaStart": 0, "mana": 120, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Annie19": {
+   "name": "Annie",
+   "source": "https://tftraits.com/set19/champions/annie/",
+   "base": {
+    "castAnimation": 0.87,
+    "effectAt": 0.32,
+    "manaLock": 4.0,
+    "lockRule": "shieldHolds",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 4.00 s. Attacks continue.",
+    "attackDelay": 0.36,
+    "attackRecovery": 0.31,
+    "firstCast": 25.67,
+    "assumed": {"manaStart": 0, "mana": 80, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Aphelios19": {
+   "name": "Aphelios",
+   "source": "https://tftraits.com/set19/champions/aphelios/",
+   "base": {
+    "castAnimation": 3.2,
+    "effectAt": 2.1,
+    "manaLock": 4.0,
+    "lockRule": "effectDuration",
+    "lockNote": "The mana lock lasts the 4.00 s the effect runs. Attacks continue.",
+    "attackDelay": 0.28,
+    "attackRecovery": 0.22,
+    "firstCast": 21.75,
+    "assumed": {"manaStart": 0, "mana": 180, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Ashe19": {
+   "name": "Ashe",
+   "source": "https://tftraits.com/set19/champions/ashe/",
+   "base": {
+    "castAnimation": 0.33,
+    "manaLock": 0.33,
+    "lockRule": "empoweredAttacks",
+    "attackDelay": 0.19,
+    "attackRecovery": 0.13,
+    "firstCast": 6.98,
+    "assumed": {"manaStart": 0, "mana": 60, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Aurora19": {
+   "name": "Aurora",
+   "source": "https://tftraits.com/set19/champions/aurora/",
+   "base": {
+    "castAnimation": 0.52,
+    "effectAt": 0.02,
+    "manaLock": 0.52,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.17,
+    "attackRecovery": 0.36,
+    "firstCast": 8.53,
+    "assumed": {"manaStart": 0, "mana": 60, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Bard19": {
+   "name": "Bard",
+   "source": "https://tftraits.com/set19/champions/bard/",
+   "base": {
+    "castAnimation": 1.1,
+    "manaLock": 1.1,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.24,
+    "attackRecovery": 0.29,
+    "firstCast": 9.87,
+    "assumed": {"manaStart": 0, "mana": 80, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.75}
+   }
+  },
+  "DA_BaronNashor19": {
+   "name": "Baron Nashor",
+   "source": "https://tftraits.com/set19/champions/baron-nashor/",
+   "base": {
+    "castAnimation": 1.92,
+    "effectAt": 0.5,
+    "manaLock": 1.92,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.58,
+    "attackRecovery": 0.46,
+    "firstCast": 21.04,
+    "assumed": {"manaStart": 0, "mana": 120, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.55}
+   }
+  },
+  "DA_Braum19": {
+   "name": "Braum",
+   "source": "https://tftraits.com/set19/champions/braum/",
+   "base": {
+    "castAnimation": 0.97,
+    "manaLock": 4.0,
+    "lockRule": "shieldHolds",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 4.00 s. Attacks continue.",
+    "attackDelay": 0.35,
+    "attackRecovery": 0.32,
+    "firstCast": 44.0,
+    "assumed": {"manaStart": 0, "mana": 135, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Briar19": {
+   "name": "Briar",
+   "source": "https://tftraits.com/set19/champions/briar/",
+   "base": {
+    "castAnimation": 1.41,
+    "effectAt": 0.51,
+    "manaLock": 1.41,
+    "lockRule": "empoweredAttacks",
+    "attackDelay": 0.23,
+    "attackRecovery": 0.27,
+    "firstCast": 3.0,
+    "assumed": {"manaStart": 0, "mana": 30, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Camille19": {
+   "name": "Camille",
+   "source": "https://tftraits.com/set19/champions/camille/",
+   "base": {
+    "castAnimation": 0.9,
+    "effectAt": 0.53,
+    "manaLock": 0.9,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.17,
+    "attackRecovery": 0.33,
+    "firstCast": 4.25,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_DrMundo19": {
+   "name": "Dr. Mundo",
+   "source": "https://tftraits.com/set19/champions/dr-mundo/",
+   "base": {
+    "castAnimation": 0.86,
+    "manaLock": 5.0,
+    "lockRule": "effectDuration",
+    "lockNote": "The mana lock lasts the 5.00 s the effect runs. Attacks continue.",
+    "attackDelay": 0.26,
+    "attackRecovery": 0.26,
+    "firstCast": 25.52,
+    "assumed": {"manaStart": 0, "mana": 80, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Draven19": {
+   "name": "Draven",
+   "source": "https://tftraits.com/set19/champions/draven/",
+   "base": {
+    "castAnimation": 1.66,
+    "manaLock": 1.66,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.24,
+    "attackRecovery": 0.83,
+    "firstCast": 9.07,
+    "assumed": {"manaStart": 0, "mana": 60, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Ekko19": {
+   "name": "Ekko",
+   "source": "https://tftraits.com/set19/champions/ekko/",
+   "base": {
+    "castAnimation": 1.1,
+    "effectAt": 0.09,
+    "manaLock": 1.1,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.17,
+    "attackRecovery": 0.44,
+    "firstCast": 36.0,
+    "assumed": {"manaStart": 0, "mana": 120, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Elise19": {
+   "name": "Elise",
+   "source": "https://tftraits.com/set19/champions/elise/",
+   "base": {
+    "castAnimation": 0.93,
+    "manaLock": 0.93,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.42,
+    "attackRecovery": 0.21,
+    "firstCast": 38.96,
+    "assumed": {"manaStart": 0, "mana": 120, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Evelynn19": {
+   "name": "Evelynn",
+   "source": "https://tftraits.com/set19/champions/evelynn/",
+   "base": {
+    "castAnimation": 0.6,
+    "effectAt": 0.18,
+    "manaLock": 0.6,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.19,
+    "attackRecovery": 0.31,
+    "firstCast": 4.25,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Ezreal19": {
+   "name": "Ezreal",
+   "source": "https://tftraits.com/set19/champions/ezreal/",
+   "base": {
+    "castAnimation": 0.67,
+    "manaLock": 0.67,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.16,
+    "attackRecovery": 0.37,
+    "firstCast": 4.53,
+    "assumed": {"manaStart": 0, "mana": 35, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Galio19": {
+   "name": "Galio",
+   "source": "https://tftraits.com/set19/champions/galio/",
+   "base": {
+    "castAnimation": 1.59,
+    "effectAt": 0.33,
+    "manaLock": 4.0,
+    "lockRule": "shieldHolds",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 4.00 s. Attacks continue.",
+    "attackDelay": 0.27,
+    "attackRecovery": 0.62,
+    "firstCast": 36.27,
+    "assumed": {"manaStart": 0, "mana": 120, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Garen19": {
+   "name": "Garen",
+   "source": "https://tftraits.com/set19/champions/garen/",
+   "base": {
+    "castAnimation": 1.75,
+    "manaLock": 1.75,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.23,
+    "attackRecovery": 0.4,
+    "firstCast": 29.86,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Gnar19": {
+   "name": "Gnar",
+   "source": "https://tftraits.com/set19/champions/gnar/",
+   "base": {
+    "attackDelay": 0.19,
+    "attackRecovery": 0.38,
+    "noCastAnimation": true
+   }
+  },
+  "DA_Gragas19": {
+   "name": "Gragas",
+   "source": "https://tftraits.com/set19/champions/gragas/",
+   "base": {
+    "castAnimation": 0.7,
+    "manaLock": 5.0,
+    "lockRule": "effectDuration",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 5.00 s. Attacks continue.",
+    "attackDelay": 0.91,
+    "attackRecovery": 0.18,
+    "firstCast": 28.36,
+    "assumed": {"manaStart": 0, "mana": 80, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.55}
+   }
+  },
+  "DA_Graves19": {
+   "name": "Graves",
+   "source": "https://tftraits.com/set19/champions/graves/",
+   "base": {
+    "attackDelay": 0.14,
+    "attackRecovery": 0.54,
+    "noCastAnimation": true,
+    "lockRule": "empoweredAttacks"
+   }
+  },
+  "DA_Gwen19": {
+   "name": "Gwen",
+   "source": "https://tftraits.com/set19/champions/gwen/",
+   "base": {
+    "castAnimation": 2.64,
+    "effectAt": 1.48,
+    "manaLock": 2.64,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.14,
+    "attackRecovery": 0.36,
+    "firstCast": 11.75,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Illaoi19": {
+   "name": "Illaoi",
+   "source": "https://tftraits.com/set19/champions/illaoi/",
+   "base": {
+    "castAnimation": 1.15,
+    "effectAt": 0.77,
+    "manaLock": 1.15,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.29,
+    "attackRecovery": 0.33,
+    "firstCast": 26.77,
+    "assumed": {"manaStart": 0, "mana": 90, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Janna19": {
+   "name": "Janna",
+   "source": "https://tftraits.com/set19/champions/janna/",
+   "base": {
+    "castAnimation": 1.5,
+    "effectAt": 0.34,
+    "manaLock": 1.5,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.39,
+    "attackRecovery": 0.55,
+    "firstCast": 5.65,
+    "assumed": {"manaStart": 0, "mana": 45, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.85}
+   }
+  },
+  "DA_Jax19": {
+   "name": "Jax",
+   "source": "https://tftraits.com/set19/champions/jax/",
+   "base": {
+    "castAnimation": 0.58,
+    "effectAt": 0.42,
+    "manaLock": 0.58,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.2,
+    "attackRecovery": 0.33,
+    "firstCast": 3.2,
+    "assumed": {"manaStart": 0, "mana": 30, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Jhin19": {
+   "name": "Jhin",
+   "source": "https://tftraits.com/set19/champions/jhin/",
+   "base": {
+    "castAnimation": 0.84,
+    "manaLock": 0.84,
+    "lockRule": "castAnimation",
+    "firstCast": 1.19,
+    "assumed": {"manaStart": 0, "mana": 4, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.84},
+    "attackNote": "TFTraits shows no attack delay or recovery for this unit: its timeline lands every attack at 100% of the attack animation, a full period after it starts, which reads as a placeholder rather than a measurement. Left out here, so the engine lands its attacks when they are due."
+   }
+  },
+  "DA_Jinx19": {
+   "name": "Jinx",
+   "source": "https://tftraits.com/set19/champions/jinx/",
+   "base": {
+    "castAnimation": 2.24,
+    "effectAt": 0.56,
+    "manaLock": 2.24,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.2,
+    "attackRecovery": 0.3,
+    "firstCast": 10.5,
+    "assumed": {"manaStart": 0, "mana": 90, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_KSante19": {
+   "name": "K'Sante",
+   "source": "https://tftraits.com/set19/champions/ksante/",
+   "base": {
+    "castAnimation": 0.87,
+    "manaLock": 4.0,
+    "lockRule": "shieldHolds",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 4.00 s. Attacks continue.",
+    "attackDelay": 0.16,
+    "attackRecovery": 0.15,
+    "firstCast": 41.85,
+    "assumed": {"manaStart": 0, "mana": 140, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Kaisa19": {
+   "name": "Kai'Sa",
+   "source": "https://tftraits.com/set19/champions/kaisa/",
+   "base": {
+    "attackDelay": 0.07,
+    "attackRecovery": 0.47,
+    "noCastAnimation": true
+   }
+  },
+  "DA_Karthus19": {
+   "name": "Karthus",
+   "source": "https://tftraits.com/set19/champions/karthus/",
+   "base": {
+    "castAnimation": 1.34,
+    "effectAt": 1.13,
+    "manaLock": 1.34,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.33,
+    "attackRecovery": 0.2,
+    "firstCast": 7.2,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Katarina19": {
+   "name": "Katarina",
+   "source": "https://tftraits.com/set19/champions/katarina/",
+   "base": {
+    "castAnimation": 0.6,
+    "manaLock": 0.6,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.27,
+    "attackRecovery": 0.27,
+    "firstCast": 4.53,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Kayle19": {
+   "name": "Kayle",
+   "source": "https://tftraits.com/set19/champions/kayle/",
+   "base": {
+    "castAnimation": 0.49,
+    "effectAt": 0.13,
+    "manaLock": 4.0,
+    "lockRule": "effectDuration",
+    "lockNote": "The mana lock lasts the 4.00 s the effect runs. Attacks continue.",
+    "attackDelay": 0.23,
+    "attackRecovery": 0.27,
+    "firstCast": 5.51,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Kayn19": {
+   "name": "Kayn",
+   "source": "https://tftraits.com/set19/champions/kayn/",
+   "base": {
+    "castAnimation": 0.73,
+    "effectAt": 0.46,
+    "manaLock": 0.73,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.17,
+    "attackRecovery": 0.37,
+    "firstCast": 3.2,
+    "assumed": {"manaStart": 0, "mana": 30, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Kennen19": {
+   "name": "Kennen",
+   "source": "https://tftraits.com/set19/champions/kennen/",
+   "base": {
+    "noMana": true
+   }
+  },
+  "DA_Kobuko19": {
+   "name": "Kobuko",
+   "source": "https://tftraits.com/set19/champions/kobuko/",
+   "base": {
+    "castAnimation": 1.0,
+    "effectAt": 0.69,
+    "manaLock": 8.0,
+    "lockRule": "effectDuration",
+    "lockNote": "The mana lock lasts the 8.00 s the effect runs. Attacks continue.",
+    "attackDelay": 0.17,
+    "attackRecovery": 0.49,
+    "firstCast": 29.0,
+    "assumed": {"manaStart": 0, "mana": 90, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_LeeSin19": {
+   "name": "Lee Sin",
+   "source": "https://tftraits.com/set19/champions/lee-sin/",
+   "base": {
+    "castAnimation": 1.15,
+    "effectAt": 0.38,
+    "manaLock": 1.15,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.3,
+    "attackRecovery": 0.17,
+    "firstCast": 5.18,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.85}
+   }
+  },
+  "DA_Leona19": {
+   "name": "Leona",
+   "source": "https://tftraits.com/set19/champions/leona/",
+   "base": {
+    "castAnimation": 1.62,
+    "effectAt": 0.66,
+    "manaLock": 4.0,
+    "lockRule": "shieldHolds",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 4.00 s. Attacks continue.",
+    "attackDelay": 0.38,
+    "attackRecovery": 0.24,
+    "firstCast": 34.46,
+    "assumed": {"manaStart": 0, "mana": 115, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Lillia19": {
+   "name": "Lillia",
+   "source": "https://tftraits.com/set19/champions/lillia/",
+   "base": {
+    "castAnimation": 1.36,
+    "effectAt": 0.79,
+    "manaLock": 1.36,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.23,
+    "attackRecovery": 0.44,
+    "firstCast": 32.33,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Locke19": {
+   "name": "Locke",
+   "source": "https://tftraits.com/set19/champions/locke/",
+   "base": {
+    "castAnimation": 1.04,
+    "effectAt": 0.32,
+    "manaLock": 1.04,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.11,
+    "attackRecovery": 0.33,
+    "firstCast": 2.67,
+    "assumed": {"manaStart": 0, "mana": 30, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.9}
+   }
+  },
+  "DA_Lucian19": {
+   "name": "Lucian",
+   "source": "https://tftraits.com/set19/champions/lucian/",
+   "base": {
+    "castAnimation": 0.93,
+    "manaLock": 0.93,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.23,
+    "attackRecovery": 0.3,
+    "firstCast": 3.2,
+    "assumed": {"manaStart": 0, "mana": 20, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Lulu19": {
+   "name": "Lulu",
+   "source": "https://tftraits.com/set19/champions/lulu/",
+   "base": {
+    "castAnimation": 1.0,
+    "effectAt": 0.31,
+    "manaLock": 1.0,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.36,
+    "attackRecovery": 0.36,
+    "firstCast": 6.06,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Lux19": {
+   "name": "Lux",
+   "source": "https://tftraits.com/set19/champions/lux/",
+   "base": {
+    "castAnimation": 1.6,
+    "effectAt": 0.31,
+    "manaLock": 1.6,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.33,
+    "attackRecovery": 0.2,
+    "firstCast": 5.87,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Malzahar19": {
+   "name": "Malzahar",
+   "source": "https://tftraits.com/set19/champions/malzahar/",
+   "base": {
+    "castAnimation": 2.47,
+    "effectAt": 0.35,
+    "manaLock": 2.47,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.56,
+    "attackRecovery": 0.6,
+    "firstCast": 7.41,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Mel19": {
+   "name": "Mel",
+   "source": "https://tftraits.com/set19/champions/mel/",
+   "base": {
+    "castAnimation": 2.18,
+    "effectAt": 0.51,
+    "manaLock": 2.18,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.22,
+    "attackRecovery": 0.3,
+    "firstCast": 5.86,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_MissFortune19": {
+   "name": "Miss Fortune",
+   "source": "https://tftraits.com/set19/champions/miss-fortune/",
+   "base": {
+    "castAnimation": 1.05,
+    "effectAt": 0.29,
+    "manaLock": 1.05,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.13,
+    "attackRecovery": 0.38,
+    "firstCast": 6.75,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Mordekaiser19": {
+   "name": "Mordekaiser",
+   "source": "https://tftraits.com/set19/champions/mordekaiser/",
+   "base": {
+    "castAnimation": 1.58,
+    "effectAt": 1.48,
+    "manaLock": 60.0,
+    "lockRule": "effectDuration",
+    "lockNote": "The mana lock lasts the 60.00 s the effect runs. Attacks continue.",
+    "attackDelay": 0.62,
+    "attackRecovery": 0.42,
+    "firstCast": 11.04,
+    "assumed": {"manaStart": 0, "mana": 60, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.5}
+   }
+  },
+  "DA_Nasus19": {
+   "name": "Nasus",
+   "source": "https://tftraits.com/set19/champions/nasus/",
+   "base": {
+    "castAnimation": 2.01,
+    "effectAt": 0.18,
+    "manaLock": 2.01,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.27,
+    "attackRecovery": 0.39,
+    "firstCast": 24.0,
+    "assumed": {"manaStart": 0, "mana": 75, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Neeko19": {
+   "name": "Neeko",
+   "source": "https://tftraits.com/set19/champions/neeko/",
+   "base": {
+    "castAnimation": 0.8,
+    "effectAt": 0.23,
+    "manaLock": 0.8,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.2,
+    "attackRecovery": 0.37,
+    "firstCast": 6.29,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.7}
+   }
+  },
+  "DA_Nidalee19": {
+   "name": "Nidalee",
+   "source": "https://tftraits.com/set19/champions/nidalee/",
+   "base": {
+    "castAnimation": 1.48,
+    "effectAt": 0.76,
+    "manaLock": 1.48,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.21,
+    "attackRecovery": 0.29,
+    "firstCast": 5.5,
+    "assumed": {"manaStart": 0, "mana": 45, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Nunu19": {
+   "name": "Nunu & Willump",
+   "source": "https://tftraits.com/set19/champions/nunu-and-willump/",
+   "base": {
+    "castAnimation": 0.33,
+    "effectAt": 0.5,
+    "manaLock": 0.33,
+    "lockRule": "castAnimation",
+    "firstCast": 16.0,
+    "assumed": {"manaStart": 0, "mana": 75, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.5},
+    "attackNote": "TFTraits shows no attack delay or recovery for this unit: its timeline lands every attack at 100% of the attack animation, a full period after it starts, which reads as a placeholder rather than a measurement. Left out here, so the engine lands its attacks when they are due."
+   }
+  },
+  "DA_Olaf19": {
+   "name": "Olaf",
+   "source": "https://tftraits.com/set19/champions/olaf/",
+   "base": {
+    "noMana": true
+   }
+  },
+  "DA_Pyke19": {
+   "name": "Pyke",
+   "source": "https://tftraits.com/set19/champions/pyke/",
+   "base": {
+    "castAnimation": 1.0,
+    "effectAt": 0.48,
+    "manaLock": 1.0,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.18,
+    "attackRecovery": 0.24,
+    "firstCast": 2.64,
+    "assumed": {"manaStart": 0, "mana": 30, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.9}
+   }
+  },
+  "DA_Qiyana19": {
+   "name": "Qiyana",
+   "source": "https://tftraits.com/set19/champions/qiyana/",
+   "base": {
+    "castAnimation": 1.5,
+    "effectAt": 0.4,
+    "manaLock": 1.5,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.26,
+    "attackRecovery": 0.25,
+    "firstCast": 4.25,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Rakan19": {
+   "name": "Rakan",
+   "source": "https://tftraits.com/set19/champions/rakan/",
+   "base": {
+    "castAnimation": 1.14,
+    "effectAt": 0.42,
+    "manaLock": 1.14,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.13,
+    "attackRecovery": 0.22,
+    "firstCast": 5.91,
+    "assumed": {"manaStart": 0, "mana": 55, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.9}
+   }
+  },
+  "DA_Rell19": {
+   "name": "Rell",
+   "source": "https://tftraits.com/set19/champions/rell/",
+   "base": {
+    "castAnimation": 2.44,
+    "effectAt": 0.93,
+    "manaLock": 4.0,
+    "lockRule": "effectDuration",
+    "lockNote": "The mana lock lasts the 4.00 s the effect runs. Attacks continue.",
+    "attackDelay": 0.02,
+    "attackRecovery": 0.01,
+    "firstCast": 27.17,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.7}
+   }
+  },
+  "DA_RenataGlasc19": {
+   "name": "Renata Glasc",
+   "source": "https://tftraits.com/set19/champions/renata-glasc/",
+   "base": {
+    "castAnimation": 0.93,
+    "effectAt": 0.2,
+    "manaLock": 0.93,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.19,
+    "attackRecovery": 0.34,
+    "firstCast": 5.87,
+    "assumed": {"manaStart": 0, "mana": 45, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Renekton19": {
+   "name": "Renekton",
+   "source": "https://tftraits.com/set19/champions/renekton/",
+   "base": {
+    "castAnimation": 1.21,
+    "effectAt": 0.45,
+    "manaLock": 1.21,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.47,
+    "attackRecovery": 0.14,
+    "firstCast": 32.92,
+    "assumed": {"manaStart": 0, "mana": 110, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Samira19": {
+   "name": "Samira",
+   "source": "https://tftraits.com/set19/champions/samira/",
+   "base": {
+    "castAnimation": 1.31,
+    "effectAt": 0.2,
+    "manaLock": 1.31,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.13,
+    "attackRecovery": 0.41,
+    "firstCast": 7.2,
+    "assumed": {"manaStart": 0, "mana": 55, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Senna19": {
+   "name": "Senna",
+   "source": "https://tftraits.com/set19/champions/senna/",
+   "base": {
+    "castAnimation": 1.2,
+    "manaLock": 1.2,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.28,
+    "attackRecovery": 0.25,
+    "firstCast": 3.2,
+    "assumed": {"manaStart": 0, "mana": 20, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Seraphine19_Indie": {
+   "name": "Seraphine",
+   "source": "https://tftraits.com/set19/champions/seraphine/",
+   "base": {
+    "castAnimation": 0.91,
+    "effectAt": 0.26,
+    "manaLock": 0.91,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.22,
+    "attackRecovery": 0.31,
+    "firstCast": 7.2,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Sett19": {
+   "name": "Sett",
+   "source": "https://tftraits.com/set19/champions/sett/",
+   "base": {
+    "castAnimation": 1.2,
+    "effectAt": 0.28,
+    "manaLock": 1.2,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.22,
+    "attackRecovery": 0.45,
+    "firstCast": 29.0,
+    "assumed": {"manaStart": 0, "mana": 90, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Shyvana19": {
+   "name": "Shyvana",
+   "source": "https://tftraits.com/set19/champions/shyvana/",
+   "base": {
+    "attackDelay": 0.23,
+    "attackRecovery": 0.59,
+    "noCastAnimation": true
+   }
+  },
+  "DA_Smeech19": {
+   "name": "Smeech",
+   "source": "https://tftraits.com/set19/champions/smeech/",
+   "base": {
+    "castAnimation": 1.09,
+    "effectAt": 0.23,
+    "manaLock": 1.09,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.1,
+    "attackRecovery": 0.34,
+    "firstCast": 0.44,
+    "assumed": {"manaStart": 0, "mana": 4, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.9}
+   }
+  },
+  "DA_Sona19": {
+   "name": "Sona",
+   "source": "https://tftraits.com/set19/champions/sona/",
+   "base": {
+    "castAnimation": 2.6,
+    "effectAt": 1.27,
+    "manaLock": 2.6,
+    "lockRule": "castAnimation",
+    "firstCast": 27.5,
+    "assumed": {"manaStart": 0, "mana": 220, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8},
+    "attackNote": "TFTraits shows no attack delay or recovery for this unit: its timeline lands every attack at 100% of the attack animation, a full period after it starts, which reads as a placeholder rather than a measurement. Left out here, so the engine lands its attacks when they are due."
+   }
+  },
+  "DA_Swain19": {
+   "name": "Swain",
+   "source": "https://tftraits.com/set19/champions/swain/",
+   "base": {
+    "castAnimation": 1.36,
+    "effectAt": 0.62,
+    "manaLock": 1.36,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.28,
+    "attackRecovery": 0.39,
+    "firstCast": 39.0,
+    "assumed": {"manaStart": 0, "mana": 120, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Syndra19": {
+   "name": "Syndra",
+   "source": "https://tftraits.com/set19/champions/syndra/",
+   "base": {
+    "castAnimation": 0.19,
+    "effectAt": 0.11,
+    "manaLock": 0.19,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.09,
+    "attackRecovery": 0.45,
+    "firstCast": 4.53,
+    "assumed": {"manaStart": 0, "mana": 30, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Taliyah19": {
+   "name": "Taliyah",
+   "source": "https://tftraits.com/set19/champions/taliyah/",
+   "base": {
+    "castAnimation": 1.91,
+    "manaLock": 1.91,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.17,
+    "attackRecovery": 0.33,
+    "firstCast": 5.5,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Taric19": {
+   "name": "Taric",
+   "source": "https://tftraits.com/set19/champions/taric/",
+   "base": {
+    "castAnimation": 0.77,
+    "effectAt": 0.26,
+    "manaLock": 4.0,
+    "lockRule": "shieldHolds",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 4.00 s. Attacks continue.",
+    "attackDelay": 0.26,
+    "attackRecovery": 0.35,
+    "firstCast": 26.77,
+    "assumed": {"manaStart": 0, "mana": 90, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Teemo19": {
+   "name": "Teemo",
+   "source": "https://tftraits.com/set19/champions/teemo/",
+   "base": {
+    "castAnimation": 2.0,
+    "effectAt": 0.89,
+    "manaLock": 2.0,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.19,
+    "attackRecovery": 0.38,
+    "firstCast": 13.07,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Thresh19": {
+   "name": "Thresh",
+   "source": "https://tftraits.com/set19/champions/thresh/",
+   "base": {
+    "castAnimation": 1.0,
+    "channel": 3.0,
+    "manaLock": 4.0,
+    "lockRule": "channel",
+    "lockNote": "Mana locked through the 3.00 s channel after the cast; no attacks during it.",
+    "attackDelay": 0.37,
+    "attackRecovery": 0.42,
+    "firstCast": 32.46,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Tibbers19": {
+   "name": "Tibbers",
+   "source": "https://tftraits.com/set19/champions/tibbers/",
+   "base": {
+    "castAnimation": 0.74,
+    "effectAt": 0.2,
+    "manaLock": 4.0,
+    "lockRule": "shieldHolds",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 4.00 s. Attacks continue.",
+    "attackDelay": 0.38,
+    "attackRecovery": 0.24,
+    "firstCast": 29.85,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Tristana19": {
+   "name": "Tristana",
+   "source": "https://tftraits.com/set19/champions/tristana/",
+   "base": {
+    "castAnimation": 0.64,
+    "manaLock": 0.64,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.16,
+    "attackRecovery": 0.37,
+    "firstCast": 7.2,
+    "assumed": {"manaStart": 0, "mana": 55, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_TwistedFate19": {
+   "name": "Twisted Fate",
+   "source": "https://tftraits.com/set19/champions/twisted-fate/",
+   "base": {
+    "attackDelay": 1.16,
+    "attackRecovery": 0.0,
+    "noCastAnimation": true,
+    "lockRule": "empoweredAttacks"
+   }
+  },
+  "DA_Varus19": {
+   "name": "Varus",
+   "source": "https://tftraits.com/set19/champions/varus/",
+   "base": {
+    "castAnimation": 1.0,
+    "effectAt": 0.43,
+    "manaLock": 1.0,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.24,
+    "attackRecovery": 0.33,
+    "firstCast": 10.57,
+    "assumed": {"manaStart": 0, "mana": 70, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.7}
+   }
+  },
+  "DA_Vayne19": {
+   "name": "Vayne",
+   "source": "https://tftraits.com/set19/champions/vayne/",
+   "base": {
+    "castAnimation": 0.7,
+    "effectAt": 0.07,
+    "manaLock": 0.7,
+    "lockRule": "empoweredAttacks",
+    "attackDelay": 0.23,
+    "attackRecovery": 0.27,
+    "firstCast": 5.5,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Vi19": {
+   "name": "Vi",
+   "source": "https://tftraits.com/set19/champions/vi/",
+   "base": {
+    "castAnimation": 0.65,
+    "effectAt": 0.31,
+    "manaLock": 2.0,
+    "lockRule": "shieldHolds",
+    "lockNote": "The mana lock lasts as long as the shield holds, at most 2.00 s. Attacks continue.",
+    "attackDelay": 0.29,
+    "attackRecovery": 0.16,
+    "firstCast": 4.89,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.9}
+   }
+  },
+  "DA_Viego19": {
+   "name": "Viego",
+   "source": "https://tftraits.com/set19/champions/viego/",
+   "base": {
+    "castAnimation": 1.83,
+    "effectAt": 1.06,
+    "manaLock": 1.83,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.15,
+    "attackRecovery": 0.25,
+    "firstCast": 4.16,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Vladimir19": {
+   "name": "Vladimir",
+   "source": "https://tftraits.com/set19/champions/vladimir/",
+   "base": {
+    "castAnimation": 0.96,
+    "effectAt": 0.14,
+    "manaLock": 0.96,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.51,
+    "attackRecovery": 0.49,
+    "firstCast": 5.0,
+    "assumed": {"manaStart": 0, "mana": 40, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Wukong19": {
+   "name": "Wukong",
+   "source": "https://tftraits.com/set19/champions/wukong/",
+   "base": {
+    "castAnimation": 0.12,
+    "effectAt": 0.05,
+    "manaLock": 0.12,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.49,
+    "attackRecovery": 0.14,
+    "firstCast": 29.86,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.65}
+   }
+  },
+  "DA_Xayah19": {
+   "name": "Xayah",
+   "source": "https://tftraits.com/set19/champions/xayah/",
+   "base": {
+    "castAnimation": 2.12,
+    "effectAt": 0.25,
+    "manaLock": 2.12,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.12,
+    "attackRecovery": 0.21,
+    "firstCast": 8.32,
+    "assumed": {"manaStart": 0, "mana": 60, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.75}
+   }
+  },
+  "DA_Yasuo19": {
+   "name": "Yasuo",
+   "source": "https://tftraits.com/set19/champions/yasuo/",
+   "base": {
+    "castAnimation": 0.78,
+    "effectAt": 0.24,
+    "manaLock": 0.78,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.2,
+    "attackRecovery": 0.28,
+    "firstCast": 2.83,
+    "assumed": {"manaStart": 0, "mana": 30, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.85}
+   }
+  },
+  "DA_Yone19": {
+   "name": "Yone",
+   "source": "https://tftraits.com/set19/champions/yone/",
+   "base": {
+    "castAnimation": 0.66,
+    "effectAt": 0.35,
+    "manaLock": 0.66,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.15,
+    "attackRecovery": 0.32,
+    "firstCast": 5.18,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.85}
+   }
+  },
+  "DA_Yorick19": {
+   "name": "Yorick",
+   "source": "https://tftraits.com/set19/champions/yorick/",
+   "base": {
+    "castAnimation": 2.71,
+    "effectAt": 0.15,
+    "manaLock": 2.71,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.33,
+    "attackRecovery": 0.35,
+    "firstCast": 32.35,
+    "assumed": {"manaStart": 0, "mana": 100, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Yunara19": {
+   "name": "Yunara",
+   "source": "https://tftraits.com/set19/champions/yunara/",
+   "base": {
+    "attackDelay": 0.15,
+    "attackRecovery": 0.47,
+    "noCastAnimation": true
+   }
+  },
+  "DA_Yuumi19": {
+   "name": "Yuumi",
+   "source": "https://tftraits.com/set19/champions/yuumi/",
+   "base": {
+    "castAnimation": 1.0,
+    "effectAt": 0.37,
+    "manaLock": 1.0,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.17,
+    "attackRecovery": 0.33,
+    "firstCast": 3.0,
+    "assumed": {"manaStart": 0, "mana": 20, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Zac19": {
+   "name": "Zac",
+   "source": "https://tftraits.com/set19/champions/zac/",
+   "base": {
+    "castAnimation": 2.0,
+    "effectAt": 2.0,
+    "manaLock": 2.0,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.4,
+    "attackRecovery": 0.27,
+    "firstCast": 35.67,
+    "assumed": {"manaStart": 0, "mana": 110, "manaPerAttack": 5, "manaRegen": 0, "attackSpeed": 0.6}
+   }
+  },
+  "DA_Zeri19": {
+   "name": "Zeri",
+   "source": "https://tftraits.com/set19/champions/zeri/",
+   "base": {
+    "castAnimation": 0.4,
+    "effectAt": 0.07,
+    "manaLock": 0.4,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.23,
+    "attackRecovery": 0.52,
+    "firstCast": 19.0,
+    "assumed": {"manaStart": 0, "mana": 150, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.8}
+   }
+  },
+  "DA_Ziggs19": {
+   "name": "Ziggs",
+   "source": "https://tftraits.com/set19/champions/ziggs/",
+   "base": {
+    "castAnimation": 0.8,
+    "manaLock": 0.8,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.57,
+    "attackRecovery": 0.43,
+    "firstCast": 6.71,
+    "assumed": {"manaStart": 0, "mana": 50, "manaPerAttack": 10, "manaRegen": 0, "attackSpeed": 0.7}
+   }
+  },
+  "DA_Zoe19": {
+   "name": "Zoe",
+   "source": "https://tftraits.com/set19/champions/zoe/",
+   "base": {
+    "castAnimation": 1.81,
+    "effectAt": 0.29,
+    "manaLock": 1.81,
+    "lockRule": "castAnimation",
+    "attackDelay": 0.23,
+    "attackRecovery": 0.34,
+    "firstCast": 13.43,
+    "assumed": {"manaStart": 0, "mana": 90, "manaPerAttack": 7, "manaRegen": 2, "attackSpeed": 0.7}
+   }
+  }
+ }
+}

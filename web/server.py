@@ -94,8 +94,8 @@ def local_jobs():
                 state = {}
             job["lastRun"] = state.get("finishedAt")
             job["lastExit"] = state.get("exit")
-            for key in ("status", "message", "phase", "checkedAt", "targetPatch",
-                        "activePatch", "computedCells"):
+            for key in ("status", "message", "phase", "checkedAt", "set", "targetPatch",
+                        "activePatch", "computedCells", "published"):
                 if key in state:
                     job[key] = state[key]
         jobs.append(job)

@@ -3,6 +3,9 @@
 // ---------------- trait flex: gold estimates ----------------
 // The 4-cost path preserves its exact solver. Reroll profiles use the generic
 // quota solver with an uncontested pool; Workers bundle both functions.
+// Requirements count champions per shop tier. A tier may instead list the
+// gold price of each champion it needs, for champions that cost more than
+// their tier (Set 19's 7-costs roll in tier 5 and cost 7).
 function tftFlexGoldEstimate(shop, requirements, coreCost = 4) {
   if (!shop || typeof shop !== 'object') throw new Error('Shop probabilities are unavailable.');
   const readFive = (name, validate) => {
@@ -25,16 +28,20 @@ function tftFlexGoldEstimate(shop, requirements, coreCost = 4) {
     throw new Error('Invalid visible shop slots.');
   }
   if (!Array.isArray(requirements) || requirements.length !== 5 ||
-      !requirements.every(value => Number.isSafeInteger(value) && value >= 0)) {
+      !requirements.every(value => Number.isSafeInteger(value) && value >= 0 ||
+        Array.isArray(value) && value.every(price => Number.isSafeInteger(price) && price >= 1))) {
     throw new Error('Roster requirements must contain five nonnegative champion counts.');
   }
   coreCost = Number(coreCost);
   if (![2, 3, 4].includes(coreCost)) throw new Error('Invalid gold core cost.');
-  const wanted = requirements.slice(), targetCount = wanted.reduce((sum, value) => sum + value, 0);
+  const prices = requirements.map(value => Array.isArray(value) ? value.slice() : null);
+  const wanted = requirements.map(value => Array.isArray(value) ? value.length : value);
+  const targetCount = wanted.reduce((sum, value) => sum + value, 0);
   if (targetCount > 8) throw new Error('A level 8 roster can contain at most eight champions.');
   const quotas = wanted.map((_, cost) => coreCost < 4 ? cost + 1 === coreCost ? 9 : 1 : cost === 3 ? 3 : 1);
   const copiesByCost = wanted.map((count, cost) => count * quotas[cost]);
-  const purchaseGold = copiesByCost.reduce((sum, copies, cost) => sum + copies * (cost + 1), 0);
+  const purchaseGold = copiesByCost.reduce((sum, copies, cost) => sum + (prices[cost]
+    ? prices[cost].reduce((tierSum, price) => tierSum + price * quotas[cost], 0) : copies * (cost + 1)), 0);
   const result = (expectedShops, diagnostics) => {
     const refreshGold = refreshCost === 0 ? 0 : expectedShops * refreshCost;
     return { expectedShops, refreshGold, purchaseGold, totalGold: refreshGold + purchaseGold,
@@ -50,8 +57,9 @@ function tftFlexGoldEstimate(shop, requirements, coreCost = 4) {
     const pool = [], targets = [];
     for (let cost = 0; cost < 5; ++cost) for (let index = 0; index < champions[cost]; ++index) {
       const api = `uncontested-${cost + 1}-${index}`;
-      pool.push({ api, cost: cost + 1, heldCopies: 0 });
-      if (index < wanted[cost]) targets.push({ api, cost: cost + 1, copies: quotas[cost] });
+      const price = index < wanted[cost] && prices[cost] ? prices[cost][index] : cost + 1;
+      pool.push(price === cost + 1 ? { api, cost: cost + 1, heldCopies: 0 } : { api, cost: price, tier: cost + 1, heldCopies: 0 });
+      if (index < wanted[cost]) targets.push({ api, cost: price, copies: quotas[cost] });
     }
     return tftFlexLobbyEstimate(shop, pool, targets);
   }
@@ -204,6 +212,9 @@ function tftFlexGoldEstimate(shop, requirements, coreCost = 4) {
 
 // ---------------- trait flex: lobby gold estimates ----------------
 // Static, integer opponent holdings. Keep the function self-contained for Workers.
+// A pool unit rolls in shop tier `tier` (default: its cost) and costs `cost`
+// gold. A `locked` unit is not in this player's shop: it adds no copies and
+// cannot be bought, and championCounts must leave it out.
 function tftFlexLobbyEstimate(shop, poolUnits, targets, options = {}) {
   if (!shop || typeof shop !== 'object' || !options || typeof options !== 'object') throw new Error('Invalid lobby shop settings.');
   const five = (name, check) => {
@@ -226,39 +237,48 @@ function tftFlexLobbyEstimate(shop, poolUnits, targets, options = {}) {
   if (!Array.isArray(poolUnits) || !Array.isArray(targets) || targets.length > 8) throw new Error('Invalid level 8 lobby roster.');
   const poolByApi = new Map(), counted = [0, 0, 0, 0, 0], remainingByCost = [0, 0, 0, 0, 0];
   for (const unit of poolUnits) {
+    const tier = unit?.tier === undefined ? unit?.cost : unit.tier;
     if (!unit || typeof unit.api !== 'string' || !unit.api || poolByApi.has(unit.api) ||
-        !Number.isInteger(unit.cost) || unit.cost < 1 || unit.cost > 5) throw new Error('Invalid or duplicate lobby pool unit.');
-    const cost = unit.cost - 1;
+        !Number.isSafeInteger(unit.cost) || unit.cost < 1 || !Number.isInteger(tier) || tier < 1 || tier > 5 ||
+        (unit.locked !== undefined && typeof unit.locked !== 'boolean')) throw new Error('Invalid or duplicate lobby pool unit.');
+    const cost = tier - 1;
     if (!Number.isSafeInteger(unit.heldCopies) || unit.heldCopies < 0 || unit.heldCopies > bags[cost]) {
       throw new Error('Opponent holdings must be whole copies between zero and the champion bag size.');
     }
+    if (unit.locked === true) { poolByApi.set(unit.api, { cost, price: unit.cost, available: 0, locked: true }); continue; }
     const available = bags[cost] - unit.heldCopies;
-    poolByApi.set(unit.api, { cost, available });
+    poolByApi.set(unit.api, { cost, price: unit.cost, available });
     ++counted[cost]; remainingByCost[cost] += available;
   }
   if (!counted.every((count, cost) => count === championCounts[cost]) || !remainingByCost.every(Number.isSafeInteger)) {
     throw new Error('The lobby pool must include every shop champion in each cost tier.');
   }
   const seen = new Set(), groupMap = new Map(), unavailableTargets = [], copiesByCost = [0, 0, 0, 0, 0];
+  let purchaseGold = 0;
   for (const target of targets) {
     const unit = target && poolByApi.get(target.api);
-    if (!unit || seen.has(target.api) || target.cost !== unit.cost + 1) throw new Error('Invalid or duplicate lobby target.');
+    if (!unit || seen.has(target.api) || target.cost !== unit.price) throw new Error('Invalid or duplicate lobby target.');
     seen.add(target.api);
     const required = target.copies === undefined ? (target.cost === 4 ? 3 : 1) : target.copies;
     if (![1, 3, 9].includes(required)) throw new Error('Lobby targets require one, three or nine copies per champion.');
-    copiesByCost[unit.cost] += required;
-    const reason = !remainingByCost[unit.cost] ? 'empty-tier' : unit.available < required ? 'insufficient-copies' : !odds[unit.cost] ? 'zero-odds' : null;
+    copiesByCost[unit.cost] += required; purchaseGold += required * unit.price;
+    const reason = unit.locked ? 'locked' : !remainingByCost[unit.cost] ? 'empty-tier' : unit.available < required ? 'insufficient-copies' : !odds[unit.cost] ? 'zero-odds' : null;
     if (reason) unavailableTargets.push({ api: target.api, cost: target.cost, available: unit.available, required, reason });
+    if (unit.locked) continue;
     const key = [unit.cost, unit.available, required].join(',');
     if (groupMap.has(key)) ++groupMap.get(key).count;
     else groupMap.set(key, { cost: unit.cost, available: unit.available, required, count: 1 });
   }
   const groups = [...groupMap.values()].sort((a, b) => a.cost - b.cost || a.available - b.available || a.required - b.required);
   const targetGroups = groups.map(group => ({ cost: group.cost + 1, available: group.available, required: group.required, count: group.count }));
-  const purchaseGold = copiesByCost.reduce((sum, copies, cost) => sum + copies * (cost + 1), 0);
   const emptyTiers = remainingByCost.flatMap((copies, cost) => copies ? [] : [cost + 1]);
-  const signature = JSON.stringify([odds, remainingByCost, phases, refreshCost,
+  // The shop alone fixes the shops needed and seeds sampling. Gold paid above
+  // a champion's tier (a 7-cost in tier 5) changes only the purchase total,
+  // so it joins the cache signature without moving the sample path.
+  const shopSignature = JSON.stringify([odds, remainingByCost, phases, refreshCost,
     groups.map(group => [group.cost + 1, group.available, group.required, group.count])]);
+  const premium = purchaseGold - copiesByCost.reduce((sum, copies, cost) => sum + copies * (cost + 1), 0);
+  const signature = premium ? JSON.stringify([shopSignature, premium]) : shopSignature;
   // A group of m exchangeable targets needing r copies has r + 1
   // ownership categories, including completed targets: choose(m + r, r).
   const exactStates = groups.reduce((product, group) => {
@@ -412,7 +432,7 @@ function tftFlexLobbyEstimate(shop, poolUnits, targets, options = {}) {
   const mayExhaust = remainingByCost.some((copies, cost) => odds[cost] && copies <= copiesByCost[cost] + maxSlots);
   const cumulativeOdds = []; odds.reduce((sum, value) => { cumulativeOdds.push(sum + value); return sum + value; }, 0);
   let seed = 2166136261;
-  for (let index = 0; index < signature.length; ++index) seed = Math.imul(seed ^ signature.charCodeAt(index), 16777619) >>> 0;
+  for (let index = 0; index < shopSignature.length; ++index) seed = Math.imul(seed ^ shopSignature.charCodeAt(index), 16777619) >>> 0;
   seed = (seed ^ (options.seed === undefined ? 0 : options.seed)) >>> 0;
   const initialSeed = seed;
   const nextUint = () => {

@@ -901,7 +901,7 @@ class TestSnapshot(unittest.TestCase):
         self.assertEqual(count, 1770)
 
     def test_overrides_are_current_with_the_patch_notes(self):
-        snapshots = {snap.patch: snap for snap in (SNAP, tft.load_snapshot())}
+        snapshots = {snap.patch: snap for snap in (SNAP, tft.load_snapshot(18))}
         for patch, snap in snapshots.items():
             with self.subTest(patch=patch):
                 findings, unmatched = tft.check_patch_notes(snap)
@@ -913,7 +913,7 @@ class TestSnapshot(unittest.TestCase):
         self.assertAlmostEqual(SNAP.unit("Ashe")["castTime"], 0.25)
 
     def test_meta_shape(self):
-        meta = tft.api_meta()
+        meta = tft.api_meta(tft.load_snapshot(18))
         self.assertEqual(meta["set"], 18)
         self.assertEqual(len(meta["scenarios"]), 54)   # base scenarios × three tank threats
         self.assertEqual(len(meta["items"]), 35)
@@ -1315,7 +1315,7 @@ REGEN = {"stats": [["manaRegen", 8.0]]}   # a tick inside a window would show on
 
 class TestTimingFile(unittest.TestCase):
     def test_every_modeled_unit_is_covered(self):
-        snap = tft.load_snapshot()
+        snap = tft.load_snapshot(18)
         units = TIMING["units"]
         self.assertEqual(set(units), {u["api"] for u in tft.modeled_units(snap)})
         self.assertEqual(TIMING["retrieved"], "2026-09-20")
@@ -1328,7 +1328,7 @@ class TestTimingFile(unittest.TestCase):
     def test_every_unit_with_a_bar_has_a_cast_window(self):
         # The engine's manaless kits (their drivers zero the bar) are the
         # only units TFTraits gives no cast animation for.
-        snap = tft.load_snapshot()
+        snap = tft.load_snapshot(18)
         dummy = immortal(dict(tft.dummies_for(snap), targetDebuffs={}))
         for unit in tft.modeled_units(snap):
             with self.subTest(unit=unit["name"]):
@@ -1344,7 +1344,7 @@ class TestTimingFile(unittest.TestCase):
                     self.assertGreater(entry["castAnimation"], 0.0)
 
     def test_numbers_are_plausible(self):
-        snap = tft.load_snapshot()
+        snap = tft.load_snapshot(18)
         for api, entry in TIMING["units"].items():
             for form in ("base", "AD", "AP"):
                 values = entry.get(form) or {}
@@ -1508,7 +1508,7 @@ class TestFirstCast(unittest.TestCase):
         self.assertGreater(checked, 55)
 
     def test_engine_first_cast_matches(self):
-        for snap in (SNAP, tft.load_snapshot()):
+        for snap in (SNAP, tft.load_snapshot(18)):
             rows = self.rows(snap)
             self.assertGreater(len(rows), 55)
             compared, not_compared = 0, set()

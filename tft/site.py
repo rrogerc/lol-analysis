@@ -47,6 +47,10 @@ def _team_planner(snap):
     These are a separate client catalog: the combat lookup's `code` fields
     disagree for some champions (including Ivern and Lux in Set 18).
     Unknown sets/units stay unavailable rather than exporting a partial board.
+    A catalog may add `copyNote` (what a code leaves out, replacing the
+    dashboard's Set 18 wording) and `unitNotes` (an unverified point about
+    how one champion is written, such as Set 19's two-slot Baron Nashor);
+    both reach the copy button as text.
     """
     if not getattr(snap, "units", None):
         return None
@@ -64,8 +68,20 @@ def _team_planner(snap):
                    for api, code in codes.items())
             or len(set(codes.values())) != len(codes)):
         raise ValueError("invalid TFT Team Planner catalog")
-    return {"set": snap.set_no, "format": catalog["format"], "slots": catalog["slots"],
-            "unitCodes": {api: codes[api] for api in sorted(snap.units) if api in codes}}
+    copy_note, unit_notes = catalog.get("copyNote"), catalog.get("unitNotes", {})
+    if ((copy_note is not None and (not isinstance(copy_note, str) or not copy_note.strip()))
+            or not isinstance(unit_notes, dict)
+            or any(api not in codes or not isinstance(note, str) or not note.strip()
+                   for api, note in unit_notes.items())):
+        raise ValueError("invalid TFT Team Planner catalog notes")
+    result = {"set": snap.set_no, "format": catalog["format"], "slots": catalog["slots"],
+              "unitCodes": {api: codes[api] for api in sorted(snap.units) if api in codes}}
+    if copy_note is not None:
+        result["copyNote"] = copy_note
+    notes = {api: unit_notes[api] for api in sorted(snap.units) if api in unit_notes}
+    if notes:
+        result["unitNotes"] = notes
+    return result
 
 
 def _early_catalog(snap):

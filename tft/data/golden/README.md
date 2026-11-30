@@ -1,4 +1,4 @@
-# Golden fixtures: compiled TFT benchmark, Set 18 patch 18.1d
+# Golden fixtures: compiled TFT benchmark, Set 18 patch 18.3
 
 `fights.json` and `cells.json` pin the **exact** output of the compiled
 Rust/PyO3 engine. The latest generation uses engine `a0cc14674fde`, adding the
@@ -170,3 +170,16 @@ regenerate with `python3 -m tft.golden gen --reason 'Describe the model change'`
 commit.** Routine data refreshes keep these fixtures anchored to their
 recorded patch; data corrections have separate regression tests in
 `tft/tests/test_sim.py`.
+
+## Set 19 (`set19/`)
+
+`set19/fights.json` (10,166 fights) and `set19/cells.json` (2,346 ranked
+cells, 20 rows each) pin Set 19 at patch 19.1, the PBE snapshot
+(`70ce114d596e` engine). They are the first Set 19
+fixtures: every unit's driver, the Set 19 item pool and the modeled traits,
+generated from a full release-engine warm. `tft/tests/test_s19_golden.py`
+replays every fight and a sample of cells; `python3 -m tft.golden compare
+--set 19` replays the fights from the command line. Regenerate after a
+deliberate model change with `python3 -m tft.golden gen --set 19 --reason ...`,
+which keeps 19.1, and record here what moved and why.
+

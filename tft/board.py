@@ -3,6 +3,13 @@
 Elder Dragon consumes two team slots and contributes two Riftbeast in total.
 Source: Riot's Enchanted Wilds overview (August 2026), Riftbeast section:
 https://teamfighttactics.leagueoflegends.com/en-sg/news/game-updates/enchanted-wilds-overview/
+
+Team slots and how each trait counts (one per champion, or Set 19's K/DA by
+star level; Prismatic Quest tiers that counting never reaches) are Trait
+Flex's reviewed rules (`tft.flex.SLOT_COSTS`, `tft.flex.trait_rules`), so the
+planner and the board agree. Set 19's unique traits are part of their
+champion's kit: its driver models them, they are active whenever it is
+fielded, and a board does not build toward them.
 """
 
 from collections import Counter, OrderedDict
@@ -10,7 +17,7 @@ from copy import deepcopy
 from itertools import combinations
 import math
 
-from tft import sim as tft
+from tft import flex as tft_flex, sim as tft
 
 
 ELDER_DRAGON = "TFT18_ElderDragon"
@@ -19,6 +26,13 @@ APEX_PREDATOR = "DA_18_ApexPredator"
 SOLAR = "DA_18_Solar"
 LUNAR = "DA_18_Lunar"
 PRIMAL = "DA_Primal18"
+
+# Set 19 traits whose bonus a board hands out by choice or by count rather
+# than to every member (see `_set19_effect`).
+HEARTSTEEL = "DA_Heartsteel19"
+HITMAKER = "DA_Hitmaker19"
+MANAGER = "DA_Manager19"
+JAZZ = "DA_Jazz19"
 
 MAX_BOARD_SLOTS = 9
 DURATION = 30.0
@@ -38,7 +52,9 @@ _PRIMAL_LIMITATIONS = {
 
 
 def unit_slots(api):
-    return 2 if api == ELDER_DRAGON else 1
+    """Team slots a champion takes: one, or a stated exception shared with
+    Trait Flex (Set 18's Elder Dragon, Set 19's Baron Nashor: two)."""
+    return tft_flex.unit_slots(api)
 
 
 def slots_used(roster):
@@ -46,10 +62,25 @@ def slots_used(roster):
     return sum(unit_slots(unit["api"] if isinstance(unit, dict) else unit) for unit in roster)
 
 
-def trait_counts(snap, roster):
-    apis = [unit["api"] if isinstance(unit, dict) else unit for unit in roster]
-    counts = Counter(trait for api in apis for trait in set(snap.units[api]["traitApis"]))
-    if ELDER_DRAGON in apis:
+def trait_rules(snap):
+    """{trait api: {"levels", "count", "questLevels", "scored"}}: Trait Flex's
+    reading of the set's traits (`tft.flex.trait_rules`)."""
+    return tft_flex.trait_rules(snap)
+
+
+def trait_counts(snap, roster, rules=None):
+    """Each trait's count on a board. `roster` holds champion APIs or member
+    records ({"api", "star"}). A trait that counts star levels (Set 19's
+    K/DA) adds each member's star level, a bare API counting as one star;
+    every other trait adds one per champion."""
+    members = [unit if isinstance(unit, dict) else {"api": unit} for unit in roster]
+    rules = trait_rules(snap) if rules is None else rules
+    counts = Counter()
+    for member in members:
+        for trait in set(snap.units[member["api"]]["traitApis"]):
+            by_star = rules.get(trait, {}).get("count") == "stars"
+            counts[trait] += (member.get("star") or 1) if by_star else 1
+    if any(member["api"] == ELDER_DRAGON for member in members):
         # Two total, rather than two additional copies of the listed trait.
         counts[RIFTBEAST] += 1
     return counts
@@ -133,6 +164,161 @@ _COVERAGE_NOTES = {
     "DA_18_Spellweaver": ["opening member AP is interpreted as TeamwideAP plus SpellweaverAP; the archived wording does not unambiguously establish whether the member row is additional or total"],
 }
 
+# Coverage kinds other than supported/partial/unmodeled, by trait.
+_COVERAGE_KINDS = {
+    APEX_PREDATOR: "structural",
+    "DA_DravenUniqueTrait18": "economy",
+    # Set 19: unique traits whose effects are rewards between combats
+    "DA_MissFortune19_UniqueTrait": "economy",
+    "DA_Teemo19_UniqueTrait": "economy",
+    "DA_Akali_TrueDamage19_UniqueTrait": "economy",
+}
+
+# ---- Set 19 ------------------------------------------------------------------
+# A member's own effect is its trait-effects.json entry (tft/data/set19), read
+# for the champion fighting (`tft.trait_spec(..., unit)`). The entries below
+# are what reaches the rest of the team: the trait text's "Your team gains X"
+# share (Arcanist, Bodyguard, Frontman, Prodigy, Swiftstriker), Choreographer's
+# undoubled Shield or Damage Amp by row, and R&B (1). Jazz and Heartsteel reach
+# every ally and are resolved in `_set19_effect`.
+_TEAM_EFFECTS.update({
+    # "Your team gains Ability Power, Arcanists gain more."
+    "DA_Arcanist19": {"stats": {"ap": {"row": "NonArcanistAP", "scale": 100}}},
+    # "While at least one Bodyguard is alive, your team gains 15 Armor and Magic Resist."
+    "DA_Bodyguard19": {"stats": {"armor": {"row": "NonBodyguardDefenses"},
+                                 "mr": {"row": "NonBodyguardDefenses"}}},
+    # "Allies who start in the front 2 rows gain Shield. All other allies gain
+    # Damage Amp. Choreographers gain double."
+    "DA_Choreographer19": {"byPosition": {
+        "back": {"stats": {"amp": {"row": "DamageAmp"}}},
+        "front": {"pulses": [{"after": 0, "shield": {"flat": {"row": "Shield"}}}]}}},
+    # "Your team gains 100 Health. Frontmen gain more"
+    "DA_Frontman19": {"stats": {"hp": {"row": "AllyMaxHealth"}}},
+    # "Your team gains 1 Mana Regen. Prodigies gain more."
+    "DA_Prodigy19": {"stats": {"manaRegen": {"row": "AllyBonusManaRegen"}}},
+    # "Your team gains 10% Attack Speed. Swiftstrikers gain more every 2 seconds"
+    "DA_Swiftstriker19": {"stats": {"asPct": {"row": "TeamAS"}}},
+    # (1) "Your team takes 6% less damage from Abilities."
+    "DA_RnB19": {"abilityDamageReduction": {"row": "AbilityDamageBlocked"}},
+})
+
+_UNMODELED_NOTES.update({
+    "DA_Illbeats19": "the Decibel mix is the player's choice and what one Decibel is worth is not in the data, so neither the members' stats nor the team's share of the mix is applied",
+    "DA_MysticInstrument19": "the instruments cannot be fielded",
+})
+
+# What a Set 19 trait does on a board and in a shared fight, and what it does
+# not. These replace the trait-effects.json notes, which describe the
+# one-unit fight. A trait listed with no notes is fully modeled.
+_SET19_NOTES = {
+    "DA_OceanSong19": ["every Beach Pop champion is taken to stand next to an instrument; other allies next to one gain no Health regeneration; which instruments the player has and their own effects are not modeled"],
+    "DA_Virtuosos19": ["Captivations are shared by the team's Classical champions and a Captivated enemy deals less damage to every ally; the roses heal the Classical champion that scores the kill, else the one with the lowest health share; the chance (6) that a Captivated enemy joins the bench is not modeled"],
+    "DA_EDM19": [],
+    "DA_Heavenscale19": ["player level 8 is assumed for the stats that grow with it; the Scrolls (4) are not modeled"],
+    "DA_Heartsteel19": ["every fielded member's bonus reaches the whole team, and at (7) Heartsteel champions gain the extra share; the Biases go to the damage anchor when it is a member, then to other carries, then by cost; Sona's featured bonus, an emblem holder's Durability and the prismatic tier are not modeled"],
+    "DA_GlitterBomb19": ["the Health and Attack Speed that grow with the player's Hype Level, and the Hype rewards, are not modeled"],
+    "DA_IonicSpark19": ["a letter reaches every member every 4 seconds and its Attack Speed stacks for the fight; the personalized gift (5) is one 22% Attack Damage or Ability Power bonus by damage type from combat start; the gold and consumables (7) are not modeled, and (10) is a Prismatic Quest tier that counting does not reach"],
+    "DA_Jazz19": ["the whole team counts the board's active non-unique traits, Jazz included"],
+    "DA_KDA19": ["counts its members' star levels; every song at the breakpoint is granted at combat start and again after 8 seconds; (21) is a Prismatic Quest tier that counting does not reach"],
+    "DA_Pentakill19": ["the executed enemies' ghouls and the Iron Maiden (7) are not summoned; the prismatic tier is not modeled"],
+    "DA_RnB19": ["the Mel and Rell soul link (2) is not modeled"],
+    "DA_DemonVision19": ["the Infernal Idol is not summoned (its attacks, healing (4) and blast (5)); at (7) its bolts are each Rock champion's damage repeated as magic damage on the enemy it hit"],
+    "DA_TrueDamage19": ["the A-Side is assumed; Bling and the prismatic tiers are not modeled"],
+    "DA_Arcanist19": ["an Arcanist is taken to gain its own share instead of the team's"],
+    "DA_Bodyguard19": ["the team keeps its Armor and Magic Resist after the last Bodyguard dies"],
+    "DA_Choreographer19": ["front and back follow each champion's fixed row (tanks and fighters in front); the Shield lasts the whole fight"],
+    "DA_Collab19": ["only Sona is a member (the others change every game); the copies earned every 7 inspirations are not modeled"],
+    "DA_Encore19": [],
+    "DA_Frontman19": ["a Frontman gains the team's Health as well as its own share"],
+    "DA_Hitmaker19": ["with no items to compare, the Big Shots are the damage anchor when it is a Hitmaker, then other carries, then by cost"],
+    "DA_Juggernaut19": ["Durability grows linearly with missing health between the two values"],
+    "DA_Manager19": ["the spotlight goes to the damage anchor (else the first carry by cost) whether or not it is a Manager; every grant's Attack Damage and Ability Power stacks; the gold (4) is not modeled"],
+    "DA_Prodigy19": ["a Prodigy gains the team's Mana Regen as well as its own; the healing of the lowest Health ally (5) is not modeled"],
+    "DA_Renegade19": [],
+    "DA_Mosher19": ["the Attack Speed and Omnivamp both grow linearly with missing health, up to double"],
+    "DA_Swiftstriker19": ["a Swiftstriker gains the team's Attack Speed as well as its stacks"],
+    "DA_Trickshot19": ["each ricochet goes to the standing enemy nearest the one just struck and lands after the action that set it off"],
+    # Unique traits: the champion's driver models them. What their text gives
+    # other champions does not reach them.
+    "DA_Akali_TrueDamage19_UniqueTrait": ["the gold and player health it earns are rewards between combats"],
+    "DA_Alistar19_UniqueTrait": [],
+    "DA_Amumu19_UniqueTrait": ["Amumu is taken to start combat with no adjacent allies"],
+    "DA_BaronNashor19_UniqueTrait": ["Baron Nashor takes two team slots; his stat steal weakens only the one-unit fight's targets, not enemy champions in a shared fight"],
+    "DA_DrMundo19_UniqueTrait": ["the Record Contract's Damage Amp and its permanent Health are not modeled"],
+    "DA_Garen19_UniqueTrait": [],
+    "DA_Gwen19_UniqueTrait": ["allies within the Mist gain no Durability"],
+    "DA_Janna19_UniqueTrait": [],
+    "DA_Malzahar19_UniqueTrait": ["the Ability Power per instrument reaches only Malzahar, not the rest of the team"],
+    "DA_MissFortune19_UniqueTrait": ["the high-score prizes are rewards between combats"],
+    "DA_Nidalee19_UniqueTrait": [],
+    "DA_Nunu19_UniqueTrait": ["the team healing and Disco Fever's Attack Speed reach only Nunu & Willump"],
+    "DA_Rakan19_UniqueTrait": ["the clones ride on Rakan's attacks and casts and become bodies that keep fighting when he falls; they take no team slot and draw no attacks while he stands"],
+    "DA_Rell19_UniqueTrait": [],
+    "DA_Seraphine19_IndieTrait": ["the followers and the later forms, which depend on 3-starring champions, are not reached"],
+    "DA_Seraphine19_RisingStarTrait": [],
+    "DA_Seraphine19_SuperstarTrait": [],
+    "DA_Sona19_UniqueTrait": ["the featured band does not count Sona toward that band"],
+    "DA_Teemo19_UniqueTrait": ["the extra Hype it stores is a reward between combats"],
+    "DA_TwistedFate19_UniqueTrait": ["the Tango partner's Attack Speed, Burn and Wound are not applied"],
+    "DA_Zeri19_UniqueTrait": ["the stolen Attack Damage weakens only the one-unit fight's targets, not enemy champions in a shared fight"],
+}
+
+
+def _holders(snap, apis, count, carry=None):
+    """The `count` champions a chosen bonus goes to (Heartsteel's Biases,
+    Hitmaker's Big Shots, Manager's spotlight): the damage anchor first, then
+    other carries, then higher cost, then API order."""
+    order = sorted(apis, key=lambda api: (api != carry, snap.units[api]["objective"] != "carry",
+                                         -snap.units[api]["cost"], api))
+    return set(order[:max(0, count)])
+
+
+def _row_count(trait, row, column):
+    """A trait row holding a count, read at a breakpoint column."""
+    return int(tft.trait_value(trait, trait["curve"][row], column) + 1e-9)
+
+
+def _set19_effect(snap, api, column, hand, unit, selected, active, carry):
+    """The effect a Set 19 trait whose bonus a board assigns gives `unit`,
+    or None. `selected` is {api: unit} for the board, `active` the board's
+    active trait APIs."""
+    trait = snap.traits[api]
+    spec = {key: value for key, value in hand[api].items() if key != "note"}
+    member = api in unit["traitApis"]
+    members = sorted(other for other, record in selected.items() if api in record["traitApis"])
+    if api == HEARTSTEEL:
+        # "Heartsteel members grant your team bonuses": each fielded member's.
+        bonus = spec["memberBonus"]
+        spec["memberBonus"] = {"members": {other: refs for other, refs in bonus["members"].items()
+                                           if other in selected}, "allFromCol": 0}
+        bias = unit["api"] in _holders(snap, members, _row_count(trait, "NumBiases", column), carry)
+        if not member:
+            spec.pop("ownMultiplier", None)
+        if not (member and bias):
+            spec.pop("abilityUpgrade", None)
+        return tft.trait_spec(snap, api, column, {api: spec}, unit)
+    if api == HITMAKER:
+        if not member:
+            return None
+        if unit["api"] not in _holders(snap, members, _row_count(trait, "NumHitmakers", column), carry):
+            spec = {"stats": {"adPct": {"row": "BaseAD"}}}
+        return tft.trait_spec(snap, api, column, {api: spec}, unit)
+    if api == MANAGER:
+        # One spotlight hex, for any ally.
+        if unit["api"] not in _holders(snap, selected, 1, carry):
+            return None
+        return tft.trait_spec(snap, api, column, {api: spec}, unit)
+    if api == JAZZ:
+        # "For each active trait (except uniques), your team gains ...": the
+        # entry multiplies by the unit's own trait count, so it is handed the
+        # board's active traits as that unit's.
+        board = dict(unit, traitApis=[other for other in active if snap.traits[other]["type"] != "unique"])
+        return tft.trait_spec(snap, api, column, {api: spec}, board)
+    raise KeyError(api)
+
+
+_SET19_ASSIGNED = (HEARTSTEEL, HITMAKER, MANAGER, JAZZ)
+
 
 def _solar_effect(trait, column, three_stars):
     """The archived Solar effect applies to every champion, not just Solars."""
@@ -154,8 +340,15 @@ def _solar_effect(trait, column, three_stars):
     return effect
 
 
-def resolve_board_traits(snap, members, alpha_holder=None, *, primal_blessings=None):
-    """Resolve actual trait counts and per-champion combat effects."""
+def resolve_board_traits(snap, members, alpha_holder=None, *, primal_blessings=None, carry=None):
+    """Resolve actual trait counts and per-champion combat effects.
+
+    `carry`, the board's damage anchor, takes a bonus the player assigns to
+    a few champions first (Set 19's Heartsteel Biases, Hitmaker Big Shots,
+    Manager spotlight). A trait entry carries `countBy: "stars"` when its
+    count is star levels, `questLevels` for tiers only a Prismatic Quest
+    grants, and `scored: false` for a unique trait (Set 19): these keys
+    appear only where they apply."""
     members = list(members)
     if len(members) > MAX_BOARD_SLOTS:
         raise ValueError("a composition can use at most nine board slots")
@@ -177,19 +370,34 @@ def resolve_board_traits(snap, members, alpha_holder=None, *, primal_blessings=N
 
     if slots_used(selected) > MAX_BOARD_SLOTS:
         raise ValueError("a composition can use at most nine board slots")
+    if carry is not None and carry not in selected:
+        raise ValueError("the damage anchor must be on this board")
     blessings = primal_selection(snap, members, primal_blessings)
-    counts = trait_counts(snap, selected)
+    rules = trait_rules(snap)
+    counts = trait_counts(snap, members, rules)
     hand = tft.load_trait_effects(snap.set_no)
     traits = []
     for api, trait in sorted(snap.traits.items()):
+        rule = rules.get(api, {})
+        quest = rule.get("questLevels") or ()
         columns = [column for column, threshold in enumerate(trait["levels"], 1)
-                   if threshold > 0 and counts[api] >= threshold]
+                   if threshold > 0 and threshold not in quest and counts[api] >= threshold]
         column = max(columns, key=lambda c: (trait["levels"][c - 1], c)) if columns else None
-        traits.append({"api": api, "name": trait["name"], "count": counts[api],
-                       "breakpoint": trait["levels"][column - 1] if column else None,
-                       "column": column, "active": column is not None,
-                       "modeled": api in hand or api in (SOLAR, APEX_PREDATOR)})
+        driver = tft.driver_modeled_trait(snap, api, hand) is not None
+        entry = {"api": api, "name": trait["name"], "count": counts[api],
+                 "breakpoint": trait["levels"][column - 1] if column else None,
+                 "column": column, "active": column is not None,
+                 "modeled": (api in hand and hand[api].get("modeled", True))
+                            or api in (SOLAR, APEX_PREDATOR) or driver}
+        if rule.get("count", "units") != "units":
+            entry["countBy"] = rule["count"]
+        if quest:
+            entry["questLevels"] = list(quest)
+        if rule.get("scored", True) is False:
+            entry["scored"] = False
+        traits.append(entry)
     by_trait = {trait["api"]: trait for trait in traits}
+    active = [trait["api"] for trait in traits if trait["active"]]
 
     if alpha_holder is not None:
         if (not isinstance(alpha_holder, str) or alpha_holder not in selected
@@ -224,22 +432,36 @@ def resolve_board_traits(snap, members, alpha_holder=None, *, primal_blessings=N
                                for key in blessings if key in _PRIMAL_LIMITATIONS)
             continue
 
-        if api not in hand:
-            note = _UNMODELED_NOTES.get(api, "this trait's combat or economy effects are not modeled")
+        if api in _SET19_NOTES:
+            # Set 19: the board's own account replaces the one-unit notes.
+            limitations.extend(f"{trait['name']}: {note}" for note in _SET19_NOTES[api])
+        if entry["modeled"] and api not in hand:
+            continue  # a unique trait its champion's driver models
+        if api not in hand or not hand[api].get("modeled", True):
+            note = _UNMODELED_NOTES.get(api, hand.get(api, {}).get("note")
+                                        or "this trait's combat or economy effects are not modeled")
             limitations.append(f"{trait['name']}: {note}")
             continue
 
         for unit_api, unit in sorted(selected.items()):
-            if api in unit["traitApis"]:
-                effect = tft.trait_spec(snap, api, column, hand)
+            if api in _SET19_ASSIGNED:
+                effect = _set19_effect(snap, api, column, hand, unit, selected, active, carry)
+                if effect is not None:
+                    effects[unit_api].append(effect)
+            elif api in unit["traitApis"]:
+                effect = tft.trait_spec(snap, api, column, hand, unit)
                 if api == RIFTBEAST:
                     effect["riftbeast"] = unit_api == alpha_holder
                     effect.pop("note", None)
+                if api in _SET19_NOTES:
+                    effect.pop("note", None)
                 effects[unit_api].append(deepcopy(effect))
             elif api in _TEAM_EFFECTS:
-                effects[unit_api].append(tft.trait_spec(snap, api, column, _TEAM_EFFECTS))
+                effects[unit_api].append(tft.trait_spec(snap, api, column, _TEAM_EFFECTS, unit))
 
-        if api == RIFTBEAST:
+        if api in _SET19_NOTES:
+            pass  # noted above
+        elif api == RIFTBEAST:
             if alpha_holder == "TFT18_Scuttlecrab":
                 limitations.append("Riftbeast: Scuttlecrab's Alpha team healing is not modeled")
             if entry["breakpoint"] >= 5:
@@ -267,10 +489,9 @@ def resolve_board_traits(snap, members, alpha_holder=None, *, primal_blessings=N
                 limitations.append(prefix + "Zyra plant attacks use an assumed one-second cadence; live plant attack timing is not verified")
         notes = sorted({note[len(prefix):] for note in limitations if note.startswith(prefix)})
         entry["coverageNotes"] = notes
-        entry["coverage"] = ("structural" if entry["api"] == APEX_PREDATOR else
-                             "economy" if entry["api"] == "DA_DravenUniqueTrait18" else
-                             "unmodeled" if not entry["modeled"] else
-                             "partial" if notes else "supported")
+        entry["coverage"] = (_COVERAGE_KINDS.get(entry["api"]) or
+                             ("unmodeled" if not entry["modeled"] else
+                              "partial" if notes else "supported"))
 
     return {"traits": traits, "effects": effects,
             "limitations": sorted(set(limitations)), "alphaHolder": alpha_holder,

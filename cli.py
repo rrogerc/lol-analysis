@@ -226,18 +226,24 @@ def main():
     tf = sub.add_parser("tft", help="Teamfight Tactics: optimal items, early boards, and trait flex")
     tfsub = tf.add_subparsers(dest="tft_cmd", required=True)
 
+    def set_arg(sp):
+        sp.add_argument("--set", type=int, default=tft.DEFAULT_SET,
+                        help=f"TFT set number (default {tft.DEFAULT_SET})")
+
     def tft_args(sp):
-        sp.add_argument("--set", type=int, default=tft.DEFAULT_SET, help="TFT set number (default 18)")
+        set_arg(sp)
         sp.add_argument("--patch", help="archived patch to use (default: newest)")
 
-    sp = tfsub.add_parser("fetch", help="snapshot the set's unit/item/trait data for a patch")
-    sp.add_argument("--set", type=int, default=tft.DEFAULT_SET)
-    sp.add_argument("--patch", help="TFT patch label, e.g. 18.1d (base labels resolve to the newest hotfix)")
+    sp = tfsub.add_parser("fetch", help="snapshot the set's unit/item/trait data for a patch "
+                                        "(before Riot publishes the set's notes: its PBE data, unverified)")
+    set_arg(sp)
+    sp.add_argument("--patch", help=f"TFT patch label, e.g. {tft.DEFAULT_SET}.1b (base labels resolve to "
+                                    "the newest hotfix; with no notes yet, the lookup's release names it)")
     sp.add_argument("--force", action="store_true", help="refetch even if archived")
     sp.set_defaults(func=tft.cmd_fetch)
 
     sp = tfsub.add_parser("refresh", help="fetch current patch/hotfix, prepare active TFT analyses, and publish saved dashboard responses")
-    sp.add_argument("--set", type=int, default=tft.DEFAULT_SET)
+    set_arg(sp)
     sp.add_argument("--patch", help="patch to check (default: latest patch and hotfix)")
     sp.set_defaults(func=tft.cmd_refresh)
 
@@ -254,7 +260,9 @@ def main():
 
     def fight_args(sp):
         sp.add_argument("name", help="unit name, e.g. ashe")
-        sp.add_argument("--star", type=int, default=2, choices=(1, 2, 3, 4))
+        sp.add_argument("--star", type=int, default=2,
+                        help="star level (default 2); the unit's data decides which exist, and the "
+                             "dashboard ranks each cost at the set's simulated stars")
         sp.add_argument("--geometry", default="clump", choices=list(tft.GEOMETRIES))
         sp.add_argument("--traits", default="bare", choices=list(tft.TRAIT_CONTEXTS))
         sp.add_argument("--threat", default="mixed", choices=list(tft.TANK_THREATS),
@@ -275,6 +283,7 @@ def main():
     sp.set_defaults(func=tft.cmd_top)
 
     sp = tfsub.add_parser("warm", help="precompute every dashboard cell that is cold")
+    set_arg(sp)
     sp.add_argument("--unit", help="only this unit slug")
     sp.set_defaults(func=tft.cmd_warm)
 

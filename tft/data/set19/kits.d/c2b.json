@@ -1,0 +1,44 @@
+{
+ "units": {
+  "DA_Lulu19": {
+   "note": "Casts alternate between Whimsy and Wild Growth, Whimsy first. Both go to an ally and the fight has none, so a stand-in ally, taken to fight the current target, receives them. Whimsy: for WhimsyDuration seconds the stand-in attacks at Lulu's own base attack speed plus AttackSpeedCalc1, decaying linearly to nothing, and each of its attacks deals MagicDamageCalc3 magic damage to the current target, paid as the expected number of attacks per tick. Wild Growth: the ally's bonus health (HealthCalc1) is counted as an ally shield for WildGrowthDuration, and every WildGrowthTickInterval, GenericCalc1 times, MagicDamageCalc2 hits every enemy within 1 hex of the current target. Which ally Lulu picks, where it stands and how fast it attacks are assumptions; the ally's own damage and the use it makes of the attack speed are not simulated. MagicDamageCalc1 (the Damage row) is not in the tooltip and is left out.",
+   "radii": {
+    "WildGrowthHexRadius": {"shape": "radius", "hexes": 1, "source": "tooltip",
+                            "evidence": "\"While active, adjacent enemies take ... magic damage each second.\""}
+   }
+  },
+  "DA_Lux19": {
+   "note": "MagicDamageCalc1 to the target and MagicDamageCalc2 to NumSecondaryTargets other enemies, nearest first, all chosen before the beam lands. Each enemy the beam itself kills refunds ManaRefundOnKill mana; the refund lands inside the cast's mana lock and ignores it, or it could never be gained. Enemies that die later to something else refund nothing."
+  },
+  "DA_Nasus19": {
+   "note": "A field of FieldHexRange hexes, fixed where it was cast and centred on the target of the cast, pulses every FieldTickRate seconds for FieldDuration. Each pulse heals Nasus GenericCalc1 and deals MagicDamageCalc1 to every enemy in the field, both per second and so scaled to the pulse; one ally in the field is counted as healed HealthCalc2 per second (counted, not simulated, and one is an assumption: the text gives no count). Fields from back-to-back casts overlap and each runs its full course. Each pulse also Captivates, for 0.55 seconds (just longer than a pulse), every enemy it hit that has less max Health than Nasus, so such an enemy stays Captivated while the field holds it. With Classical active, Captivated enemies deal 10% less damage and every 6 enemy-seconds of Captivation add 1% Damage Amp; from Classical (4) a Captivated enemy's death heals 10% of max Health.",
+   "radii": {
+    "FieldHexRange": {"shape": "radius", "hexes": 2, "source": "row",
+                      "evidence": "curve row FieldHexRange: \"Create a magnificent 2 hex field\""}
+   }
+  },
+  "DA_Qiyana19": {
+   "note": "A dash: PhysicalDamageCalc1 to the target and PhysicalDamageCalc2 to the other enemies in the line, all landing together. The line is the packed frontline in the clump and nobody spread out, one enemy per hex: WaveNumHexesBehindTarget (2) is read as how far it runs past the target, so it holds the target and at most 2 others. The ring's colour at the cast is a chance, so each colour applies at its expected value, its weight over the sum of the Red, Green and Blue weights: RedBonusDamagePercent more damage on every hit, a GreenHealPercent heal of the damage dealt, and a BlueManaRefund refund that ignores the cast's mana lock. Gold grants gold and then one of the other three, so it changes nothing in the fight, and the timing of the colour changes (TimeRingChange) drops out of the average."
+  },
+  "DA_RenataGlasc19": {
+   "note": "PrimaryTargetStacks of Toxin on the target and SecondaryTargetStacks on NumSecondaryTargets other enemies, unpoisoned ones first, each group in nearest order. Every stack deals MagicDamageCalc3 over ToxinDuration on its own clock, as hits every TickRate seconds for item procs, and stacks from later casts add up. Every enemy that takes Toxin is Captivated for 3 seconds, or 6 when its star level is below hers: the board's enemies are all 2-star, so only a 3-star Renata gets 6. With Classical active, Captivated enemies deal 10% less damage and every 6 enemy-seconds of Captivation add 1% Damage Amp; from Classical (4) a Captivated enemy's death heals 10% of max Health. MagicDamageCalc1, MagicDamageCalc2 and StunDuration are zero in the data and absent from the tooltip.",
+   "dotCritPeriods": {"toxin": {"row": "TickRate"}}
+  },
+  "DA_Renekton19": {
+   "note": "Each cast adds HealthCalc1 max health for the rest of the fight, stacking, then spins for PhysicalDamageCalc1 (a share of max health, the new health included, plus attack damage) on the enemies within AOEHexRange of the target he fights, the stand-in for the enemies adjacent to him. The hero augment variant (DA_Renekton19_HeroAugment_Override) is not modeled.",
+   "radii": {
+    "AOEHexRange": {"shape": "radius", "hexes": 1, "source": "row",
+                    "evidence": "curve row AOEHexRange: \"dealing ... physical damage to adjacent enemies\""}
+   }
+  },
+  "DA_Samira19": {
+   "note": "NumBullets bullets of PhysicalDamageCalc1, all landing together when the cast takes effect (the data gives no interval between them), each at the current target as it stands, so the bullets after a kill go to the next enemy. The bullets crit only with Precision. Passive: crit is an expected value here, so her crits are counted: every hit that can crit (each attack, and each bullet with Precision) adds her crit chance, and each whole crit Captivates the enemy that hit struck for 7 seconds (at 25% crit, every fourth attack). With Classical active, Captivated enemies deal 10% less damage and every 6 enemy-seconds of Captivation add 1% Damage Amp; from Classical (4) a Captivated enemy's death heals 10% of max Health."
+  },
+  "DA_Seraphine19_Indie": {
+   "note": "Indie form, the one the shop sells: MagicDamageCalc1 spread evenly over 2.5 seconds (the text's number; no row) on the target of the cast. The stream outlasts her cast window, so she attacks while it plays, and if its target dies first the rest is lost. Rising Star (bonus notes at nearby enemies) and Superstar (a high note at every enemy) come from 3-starring champions over a game, which one fight cannot express, so they are not simulated. Indie's followers are economy."
+  },
+  "DA_Tristana19": {
+   "note": "A bomb on each of the 3 nearest enemies (the text's number; no row), the target first, PhysicalDamageCalc1 each, all landing together; the last bomb thrown is the final blast and deals PhysicalDamageCalc2 instead. With fewer enemies standing she throws fewer bombs, and the last of them is still the final blast."
+  }
+ }
+}

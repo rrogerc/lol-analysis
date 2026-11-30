@@ -14,13 +14,45 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use crate::driver::Driver;
-use crate::fight::{make_dummies, Deal, Dummy, Ev, Fight, Sheet, TeamClock, TeamEffect, TICK_S};
+use crate::fight::{make_dummies, DamageSource, Deal, Dummy, Ev, Fight, Sel, Sheet, TeamClock, TeamEffect, TICK_S};
 use crate::fx::{build_fx_for, Fx};
 use crate::kit::DType;
+use crate::pyf::{pyint, pymax, pymin};
 use crate::pyget::{dict_of, getf, geti, getlist, gets, reqd, truthy};
 use crate::spec::{CellSpec, DummySpec, EnemyDebuffs};
 
 const EPS: f64 = 1e-9;
+
+// Set 19 in shared fights. Everything below is keyed on Set 19 trait effects
+// or Set 19 driver names, so Set 18 matches take none of these paths.
+//
+// A Set 19 driver is named after its champion plus `19` (drivers/set19/mod.rs).
+// Its `init` runs once the shared world exists, so what it does to enemies at
+// combat start (Janna's tornado) reaches them; Set 18 drivers keep running
+// `init` before the bridge, as they always have.
+fn set19_driver(name: &str) -> bool { name.ends_with("19") }
+
+/// Set 19 drivers whose `tick` keeps working after the unit falls, as it does
+/// in the one-unit fight, where the engine runs every tick: Rakan's clones
+/// (bodies that keep attacking and casting) and Baron Nashor's summoned
+/// orchestra. A shared fight skips a fallen unit's tick (`Fight::tick`), so
+/// the actor runs it for these.
+const DEAD_TICK_DRIVERS: &[&str] = &["Rakan19", "BaronNashor19"];
+
+/// An enemy Captivated by one of a side's Classical champions (Set 19):
+/// until when, the Classical damage cut and rose heal of the champion that
+/// did it, and which champion that was.
+#[derive(Clone, Copy)]
+struct Captivation { generation: u64, until: f64, cut: f64, heal: f64, captor: usize }
+
+/// Whether a resolved hit is one Trickshot ricochets and Collab counts: the
+/// one-unit fight's rule (`Fight::trait_damage_dealt`), an attack or ability
+/// hit of the unit's own, not raw.
+fn trait_hit_mode(hit: &CombatHit) -> bool {
+    !hit.mode.raw && !hit.execution && hit.mode.proc_hits != 0
+        && matches!(hit.mode.source, DamageSource::Unit)
+        && (hit.mode.applies_on_attack || hit.mode.applies_on_spell)
+}
 // Match capacity counts actors. Board-slot costs (for example Elder Dragon's
 // two slots) belong to the composition planner, not the combat scheduler.
 const MAX_ACTORS: usize = crate::fight::MAX_COMBAT_TARGETS;
@@ -33,9 +65,18 @@ pub(crate) struct CombatState {
     pub hp: f64, pub max_hp: f64, pub champion_max_hp: f64,
     pub alive: bool, pub holding: bool, pub armor: f64, pub mr: f64,
     pub untargetable_until: f64, pub stunned_until: f64,
+    // Set 19: attacks cannot target the unit until then; spells still land
+    pub attack_untargetable_until: f64,
     pub mana_max: f64, pub tank: bool, pub sunder_aura: f64,
     pub shred_aura: f64, pub ionic_spark: f64,
     pub cc_immune: bool,
+}
+
+/// When attacks may target a unit again: its full untargetability or its
+/// attack-only window, whichever is later. Set 18 never opens the second
+/// (it stays 0), so this is exactly `untargetable_until` there.
+fn attack_cover(state: &CombatState) -> f64 {
+    state.untargetable_until.max(state.attack_untargetable_until)
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +288,17 @@ trait Actor<'a> {
     fn take_cleanse(&mut self) -> bool;
     fn finish(&mut self) -> (Vec<Ev>, [(u64, f64, f64); MAX_ACTORS]);
     fn result(&mut self, time: f64) -> ActorResult;
+    // Set 19
+    /// Once the world exists: a Set 19 driver's `init`, and the parts of the
+    /// combat-start trait grants that act on enemies (K/DA's stun and burn),
+    /// which `Fight::new` granted against placeholder targets.
+    fn start(&mut self);
+    /// Collab: one damage instance dealt.
+    fn trait_hit(&mut self);
+    /// Captivate one enemy for `seconds` (an ally's Captivation, shared).
+    fn captivate(&mut self, enemy: usize, seconds: f64);
+    /// Heal `pct` of the unit's own max health (Classical's roses).
+    fn heal_share(&mut self, pct: f64, source: &'static str) -> f64;
 }
 
 trait ActorSeed: Send + Sync {
@@ -268,7 +320,17 @@ fn make_seed(spec: &CellSpec, fx: &Fx) -> PyResult<Box<dyn ActorSeed>> {
     })
 }
 
-struct Champion<'a, D: Driver> { fight: Fight<'a, D>, clock: TeamClock, received: f64 }
+struct Champion<'a, D: Driver> {
+    fight: Fight<'a, D>, clock: TeamClock, received: f64,
+    // Set 19 (see `set19_driver`, `DEAD_TICK_DRIVERS`)
+    deferred_init: bool, dead_tick: bool,
+    /// The quarter-second tick `TeamClock` runs next: the same start and
+    /// step, advanced under the same test, so the actor knows a tick ran.
+    tick_due: f64,
+    /// Collab (`fx.adap_after_hits`), counted here: the fight counts only
+    /// the hits it takes, and a shared fight's dealt hits reach the world.
+    inspire: Vec<(f64, f64)>, trait_hits: f64,
+}
 
 impl<'a, D: Driver> Champion<'a, D> {
     fn new(prepared: &'a PreparedData, duration: f64, clump: bool, targets: usize,
@@ -281,8 +343,28 @@ impl<'a, D: Driver> Champion<'a, D> {
         // world. The prepared input can be reused across all combinations.
         fight.duration = duration; fight.clump = clump;
         if trace { fight.trace = Some(Vec::new()); }
-        D::init(&mut fight);
-        Self { fight, clock: prepared.clock.clone(), received: 0.0 }
+        // Classical: a fight reports its Captivations only through its trace,
+        // which goes to the world once the bridge exists.
+        if fight.fx.captivate.is_some() && fight.trace.is_none() { fight.trace = Some(Vec::new()); }
+        let deferred_init = set19_driver(D::NAME);
+        if !deferred_init { D::init(&mut fight); }
+        let inspire = std::mem::take(&mut fight.fx.adap_after_hits);
+        Self { fight, clock: prepared.clock.clone(), received: 0.0,
+               deferred_init, dead_tick: DEAD_TICK_DRIVERS.contains(&D::NAME), tick_due: TICK_S,
+               inspire, trait_hits: 0.0 }
+    }
+
+    /// Collab: inspired once the unit has dealt or taken damage `hits`
+    /// times (`Fight::count_trait_hit`).
+    fn count_trait_hit(&mut self) {
+        if self.inspire.is_empty() { return; }
+        self.trait_hits += 1.0;
+        for &(hits, pct) in &self.inspire {
+            if self.trait_hits == pymax(1.0, hits.ceil()) {
+                self.fight.sheet.ad_pct += pct;
+                self.fight.sheet.ap_flat += pct * 100.0;
+            }
+        }
     }
 }
 
@@ -320,8 +402,19 @@ impl<'a, D: Driver> Actor<'a> for Champion<'a, D> {
         f.cur = primary;
     }
     fn state(&self) -> CombatState { self.fight.combat_state() }
-    fn next(&self) -> f64 { self.fight.team_next_event(&self.clock) }
-    fn advance(&mut self, time: f64) { self.fight.team_advance(&mut self.clock, time); }
+    fn next(&self) -> f64 {
+        let next = self.fight.team_next_event(&self.clock);
+        // A fallen unit with nothing holding is otherwise never woken again.
+        if self.dead_tick && !self.fight.alive_unit { pymin(next, pymax(self.fight.t, self.tick_due)) } else { next }
+    }
+    fn advance(&mut self, time: f64) {
+        // `TeamClock::next_tick`'s own test and step (`Fight::team_advance`).
+        let ticked = self.tick_due <= time + 1e-9;
+        if ticked { self.tick_due += TICK_S; }
+        let fallen = !self.fight.alive_unit;
+        self.fight.team_advance(&mut self.clock, time);
+        if ticked && fallen && self.dead_tick { D::tick(&mut self.fight); }
+    }
     fn receive(&mut self, hit: &CombatHit) -> CombatDamage {
         let before = self.fight.combat_state();
         let raw = if hit.execution { self.fight.combat_execute(hit.target) } else {
@@ -329,6 +422,8 @@ impl<'a, D: Driver> Actor<'a> for Champion<'a, D> {
                 hit.armor_ignore + before.armor.max(0.0)*hit.armor_ignore_pct, hit.mr_ignore,
                 hit.mode.applies_on_attack || hit.mode.applies_on_spell, hit.mode.proc_hits)
         };
+        // Collab counts a hit taken while the champion itself stands.
+        if !hit.execution && before.alive && raw > 0.0 { self.count_trait_hit(); }
         let state = self.fight.combat_state();
         // Credit consumed pools directly. Subtracting large before/after HP
         // values would introduce cancellation errors on ordinary small hits.
@@ -373,6 +468,38 @@ impl<'a, D: Driver> Actor<'a> for Champion<'a, D> {
             healed: self.fight.healed, shielded: self.fight.shield_used,
             died_at: self.fight.died_at, attacks: self.fight.attacks, casts: self.fight.casts }
     }
+    fn start(&mut self) {
+        let f = &mut self.fight;
+        let pulses: Vec<_> = f.fx.trait_pulses.iter().copied()
+            .filter(|p| p.after <= 1e-9 && (p.stun_all > 0.0 || p.max_hp_dot.0 > 0.0)).collect();
+        if pulses.iter().any(|p| p.max_hp_dot.0 > 0.0) {
+            // The burn `Fight::new` started on one-health placeholders.
+            for target in f.targets.iter_mut() { target.dots.retain(|dot| dot.src != "trait damage"); }
+        }
+        if self.deferred_init { D::init(f); }
+        // `Fight::trait_pulse`'s enemy effects, now against the real enemies.
+        for p in pulses {
+            if p.stun_all > 0.0 {
+                let all = f.alive();
+                f.stun(&all, p.stun_all);
+            }
+            if p.max_hp_dot.0 > 0.0 {
+                for i in f.alive().iter() {
+                    let total = p.max_hp_dot.0 * f.targets[i].max_hp;
+                    f.dot(total, p.max_hp_dot.1, DType::Magic, Some(i), "trait damage", false);
+                }
+            }
+        }
+    }
+    fn trait_hit(&mut self) { self.count_trait_hit(); }
+    fn captivate(&mut self, enemy: usize, seconds: f64) {
+        if enemy < self.fight.targets.len() { self.fight.captivate(&Sel::one(enemy), seconds); }
+    }
+    fn heal_share(&mut self, pct: f64, source: &'static str) -> f64 {
+        if !self.fight.alive_unit { return 0.0; }
+        let amount = pct * self.fight.max_hp();
+        self.fight.heal(amount, source)
+    }
 }
 
 #[derive(Clone)]
@@ -389,6 +516,10 @@ enum Deferred {
     Reave { side: usize, target: usize, amount: f64 },
     Wake { side: usize, wake: crate::fight::SleepWake },
     SpellweaverCast { side: usize, target: usize },
+    // Set 19
+    TraitHit { side: usize, source: usize },
+    Captivate { side: usize, ally: usize, enemy: usize, generation: u64, until: f64 },
+    Roses { side: usize, target: usize, pct: f64 },
 }
 struct Trace { side: usize, source: usize, event: Ev }
 type ActorCell<'a> = RefCell<Box<dyn Actor<'a> + 'a>>;
@@ -403,6 +534,10 @@ struct World<'a> {
     frontline: [Cell<Option<f64>>; 2], healing: [Vec<Cell<f64>>; 2], shielding: [Vec<Cell<f64>>; 2],
     time: Cell<f64>, pending: RefCell<VecDeque<Deferred>>, traces: RefCell<Vec<Trace>>, trace: bool,
     targeting_dirty: Cell<bool>, targeting_expires: Cell<f64>,
+    // Set 19: who is Captivated, by side then index of the Captivated
+    // champion; and whether a shared Captivation is being copied to an ally
+    // (its own report must not be copied again).
+    captivated: [Vec<RefCell<Vec<Captivation>>>; 2], sharing_captivation: Cell<bool>,
 }
 
 struct Link<'a> { world: Weak<World<'a>>, side: usize, source: usize }
@@ -425,6 +560,7 @@ impl CombatBridge for Link<'_> {
     }
     fn record(&self, event: Ev) {
         let world = self.world.upgrade().unwrap();
+        if event.kind == "captivate" { world.captivation(self.side, self.source, &event); }
         if world.trace { world.traces.borrow_mut().push(Trace { side: self.side, source: self.source, event }); }
     }
 }
@@ -453,14 +589,29 @@ impl<'a> World<'a> {
         let sleeps = std::array::from_fn(|side| spec.sides[1-side].iter()
             .any(|entry| entry.prepared.spec.driver == "Lillia")
             .then(|| RefCell::new(crate::fight::SleepTracker::new(actors[side].len()))));
+        let captivated = std::array::from_fn(|side| actors[side].iter().map(|_| RefCell::new(Vec::new())).collect());
         let world = Rc::new(Self { spec, actors, states, alive, holding, fronts, primary, ledgers, healing, shielding, sleeps,
             frontline: [Cell::new(None), Cell::new(None)], time: Cell::new(0.0),
             pending: RefCell::new(VecDeque::new()), traces: RefCell::new(Vec::new()), trace,
-            targeting_dirty: Cell::new(true), targeting_expires: Cell::new(f64::INFINITY) });
+            targeting_dirty: Cell::new(true), targeting_expires: Cell::new(f64::INFINITY),
+            captivated, sharing_captivation: Cell::new(false) });
         for side in 0..2 { for source in 0..world.actors[side].len() {
             world.actors[side][source].borrow_mut().bridge(Rc::new(Link { world: Rc::downgrade(&world), side, source }));
         }}
         world.retarget();
+        // Set 19: combat start, now that every champion can reach the others.
+        for side in [spec.initiative, 1-spec.initiative] {
+            for index in 0..world.actors[side].len() {
+                let prepared = &spec.sides[side][index].prepared;
+                if !set19_driver(&prepared.spec.driver) && !prepared.fx.trait_pulses.iter()
+                    .any(|p| p.after <= 1e-9 && (p.stun_all > 0.0 || p.max_hp_dot.0 > 0.0)) { continue; }
+                let mut actor = world.actors[side][index].borrow_mut();
+                actor.sync(&world.context(side, index));
+                actor.start();
+                world.finish(side, index, actor.as_mut());
+                drop(actor); world.settle();
+            }
+        }
         world
     }
 
@@ -474,7 +625,8 @@ impl<'a> World<'a> {
                 *self.ledgers[side][index].borrow_mut() = Ledger::default();
             }
             if previous.alive != state.alive || previous.holding != state.holding
-                || previous.untargetable_until != state.untargetable_until {
+                || previous.untargetable_until != state.untargetable_until
+                || previous.attack_untargetable_until != state.attack_untargetable_until {
                 self.targeting_dirty.set(true);
             }
             if previous.alive != state.alive {
@@ -500,16 +652,16 @@ impl<'a> World<'a> {
                 self.frontline[side].set(Some(self.time.get()));
             }
             for index in 0..self.actors[side].len() {
-                let until = self.state(side,index).untargetable_until;
+                let until = attack_cover(&self.state(side,index));
                 if until > self.time.get() { expires = expires.min(until); }
                 if let Some(target) = self.primary[side][index].get() {
                     let state = self.state(1-side, target);
-                    if state.holding && state.untargetable_until <= self.time.get() { continue; }
+                    if state.holding && attack_cover(&state) <= self.time.get() { continue; }
                 }
                 let position = &self.spec.sides[side][index].position;
                 let target = (0..self.actors[1-side].len()).filter(|&i| {
                     let state = self.state(1-side, i);
-                    state.holding && state.untargetable_until <= self.time.get()
+                    state.holding && attack_cover(&state) <= self.time.get()
                 }).min_by_key(|&i| {
                     let other = &self.spec.sides[1-side][i].position;
                     (!other.front, (position.lane-other.lane).abs(), other.priority, i)
@@ -608,7 +760,8 @@ impl<'a> World<'a> {
         let target = hit.target;
         let state = self.state(1-side, target);
         if state.generation != hit.generation || !state.holding
-            || (state.untargetable_until > self.time.get() && hit.src != "burn") {
+            || (state.untargetable_until > self.time.get() && hit.src != "burn")
+            || (hit.attack && state.attack_untargetable_until > self.time.get()) {
             return Some(CombatDamage { amount: 0.0, raw_amount: 0.0, state, champion_killed: false });
         }
         let Ok(mut recipient) = self.actors[1-side][target].try_borrow_mut() else {
@@ -618,13 +771,129 @@ impl<'a> World<'a> {
         recipient.sync(&self.context(1-side, target));
         // The recipient's opposing slot is the donor, not its own index.
         let mut incoming = hit.clone(); incoming.target = source;
+        // Set 19, Classical: a Captivated champion deals less damage.
+        let cut = if hit.execution { 0.0 } else { self.captivation_cut(side, source) };
+        if cut > 0.0 { incoming.amount *= 1.0 - cut; }
         let damage = recipient.receive(&incoming);
         self.finish(1-side, target, recipient.as_mut());
         if let Some(sleeps) = &self.sleeps[1-side] {
             sleeps.borrow_mut().damage(target, hit.generation, self.time.get(), damage.amount,
                 damage.state.generation == hit.generation && damage.state.holding);
         }
+        self.trait_damage_dealt(side, source, &hit, &damage);
         Some(damage)
+    }
+
+    // ---- Set 19 traits in shared fights --------------------------------------
+
+    /// What a landed hit sets off for the champion that dealt it, as
+    /// `Fight::deal` does in a one-unit fight and the bridge skips: Trickshot's
+    /// ricochets, Collab's count of hits dealt, and Classical's roses.
+    fn trait_damage_dealt(&self, side: usize, source: usize, hit: &CombatHit, damage: &CombatDamage) {
+        let fx = &self.spec.sides[side][source].prepared.fx;
+        if trait_hit_mode(hit) {
+            if !fx.adap_after_hits.is_empty() {
+                self.pending.borrow_mut().push_back(Deferred::TraitHit { side, source });
+            }
+            if let Some((count, pct)) = fx.ricochet { self.ricochet(side, source, hit, count, pct); }
+        }
+        if damage.champion_killed { self.roses(side, source, hit); }
+    }
+
+    /// Trickshot: each attack and ability hit ricochets `count` times, each
+    /// bounce `pct` of the one before. The one-unit fight bounces to the next
+    /// standing dummy in slot order; here each bounce goes to the standing
+    /// enemy nearest the one just struck (lane and row steps, then the
+    /// enemy's targeting priority), never one already struck. The bounce is
+    /// the landed hit's damage before mitigation, the dealer's damage amp
+    /// included (the one-unit fight applies the amp against the new target);
+    /// it cannot crit, ricochet again or trigger on-hit effects, and it is
+    /// dealt after the action that set it off.
+    fn ricochet(&self, side: usize, source: usize, hit: &CombatHit, count: f64, pct: f64) {
+        let time = self.time.get();
+        let enemies = &self.spec.sides[1-side];
+        let mut struck = vec![hit.target];
+        let mut bounce = hit.amount;
+        for _ in 0..pyint(count + 1e-9).max(0) {
+            let from = &enemies[*struck.last().unwrap()].position;
+            let next = (0..self.actors[1-side].len()).filter(|i| {
+                let state = self.state(1-side, *i);
+                !struck.contains(i) && state.holding && attack_cover(&state) <= time
+            }).min_by_key(|&i| {
+                let other = &enemies[i].position;
+                ((other.lane-from.lane).abs() + i64::from(other.front != from.front), other.priority, i)
+            });
+            let Some(next) = next else { break; };
+            bounce *= pct;
+            struck.push(next);
+            self.pending.borrow_mut().push_back(Deferred::Damage { side, source, hit: CombatHit {
+                generation: self.state(1-side, next).generation, target: next, amount: bounce,
+                dtype: hit.dtype, src: "ricochet",
+                mode: Deal { ability: hit.mode.ability, crit: false, raw: false, source: DamageSource::Unit,
+                             applies_on_attack: false, applies_on_spell: false, proc_hits: 0 },
+                attack: false, execution: false, armor_ignore_pct: hit.armor_ignore_pct,
+                armor_ignore: 0.0, mr_ignore: 0.0 } });
+        }
+    }
+
+    /// A Classical champion's report that it Captivated `event.target` for
+    /// `event.amount` seconds (`Fight::captivate`). The world keeps it, so the
+    /// Captivated enemy deals less to every ally, and copies it to the side's
+    /// other Classical champions, whose damage amp grows with every enemy
+    /// Captivated (the trait counts the team's Captivations, not one
+    /// champion's).
+    fn captivation(&self, side: usize, source: usize, event: &Ev) {
+        let Some((cut, _, _, heal)) = self.spec.sides[side][source].prepared.fx.captivate else { return; };
+        if event.target < 0 || event.target as usize >= self.actors[1-side].len() || event.amount <= 0.0 { return; }
+        let enemy = event.target as usize;
+        let generation = self.state(1-side, enemy).generation;
+        let until = event.t + event.amount;
+        {
+            let mut list = self.captivated[1-side][enemy].borrow_mut();
+            list.retain(|c| c.generation == generation && c.until > event.t);
+            match list.iter_mut().find(|c| c.captor == source) {
+                Some(c) => { c.until = pymax(c.until, until); }
+                None => list.push(Captivation { generation, until, cut, heal, captor: source }),
+            }
+        }
+        if self.sharing_captivation.get() { return; }
+        for ally in 0..self.actors[side].len() {
+            if ally != source && self.spec.sides[side][ally].prepared.fx.captivate.is_some() {
+                self.pending.borrow_mut().push_back(Deferred::Captivate { side, ally, enemy, generation, until });
+            }
+        }
+    }
+
+    /// The Classical damage cut on champion `index` of `side` now: the
+    /// strongest of the Captivations on it still running.
+    fn captivation_cut(&self, side: usize, index: usize) -> f64 {
+        let list = self.captivated[side][index].borrow();
+        if list.is_empty() { return 0.0; }
+        let (time, generation) = (self.time.get(), self.state(side, index).generation);
+        list.iter().filter(|c| c.generation == generation && c.until > time).fold(0.0, |cut, c| pymax(cut, c.cut))
+    }
+
+    /// Classical (4): a Captivated enemy's death heals a Classical champion
+    /// (`VirtuosoHeal` of its max health). The one-unit fight heals the
+    /// Classical champion that killed it; here the killer if it is one,
+    /// otherwise the side's Classical champion with the lowest health share.
+    fn roses(&self, side: usize, killer: usize, hit: &CombatHit) {
+        let time = self.time.get();
+        let captive = self.captivated[1-side][hit.target].borrow().iter()
+            .any(|c| c.generation == hit.generation && c.until > time && c.heal > 0.0);
+        if !captive { return; }
+        let heal = |index: usize| self.spec.sides[side][index].prepared.fx.captivate
+            .map_or(0.0, |(_, _, _, heal)| heal);
+        let healer = if heal(killer) > 0.0 && self.state(side, killer).alive { Some(killer) } else {
+            (0..self.actors[side].len()).filter(|&i| heal(i) > 0.0 && self.state(side, i).alive)
+                .min_by(|&a, &b| {
+                    let (sa, sb) = (self.state(side, a), self.state(side, b));
+                    (sa.hp/sa.max_hp).total_cmp(&(sb.hp/sb.max_hp)).then(a.cmp(&b))
+                })
+        };
+        if let Some(target) = healer {
+            self.pending.borrow_mut().push_back(Deferred::Roses { side, target, pct: heal(target) });
+        }
     }
     fn settle(&self) {
         loop {
@@ -670,6 +939,27 @@ impl<'a> World<'a> {
                     actor.sync(&self.context(side, source));
                     actor.damage(target, amount, dtype, name);
                     self.finish(side, source, actor.as_mut());
+                }
+                Deferred::TraitHit { side, source } => {
+                    self.actors[side][source].borrow_mut().trait_hit();
+                }
+                Deferred::Captivate { side, ally, enemy, generation, until } => {
+                    let state = self.state(1-side, enemy);
+                    if !self.state(side, ally).alive || state.generation != generation || !state.holding
+                        || until <= self.time.get() { continue; }
+                    let mut actor = self.actors[side][ally].borrow_mut();
+                    actor.sync(&self.context(side, ally));
+                    self.sharing_captivation.set(true);
+                    actor.captivate(enemy, until - self.time.get());
+                    self.sharing_captivation.set(false);
+                    self.finish(side, ally, actor.as_mut());
+                }
+                Deferred::Roses { side, target, pct } => {
+                    if !self.state(side, target).alive { continue; }
+                    let mut actor = self.actors[side][target].borrow_mut();
+                    actor.sync(&self.context(side, target));
+                    actor.heal_share(pct, "roses");
+                    self.finish(side, target, actor.as_mut());
                 }
             }
         }
@@ -1013,4 +1303,164 @@ pub(crate) fn simulate_matches<'py>(py: Python<'py>, matches: &Bound<'py, PyAny>
     let rows = PyList::empty(py);
     for (spec, result) in specs.iter().zip(results) { rows.append(result.to_py(py, spec, full)?)?; }
     Ok(rows)
+}
+
+/// Set 19 in shared fights: hand-built champions and test drivers, as in
+/// `fight_traits_tests`. tft/tests/test_s19_board.py runs the real units.
+#[cfg(test)]
+mod set19_tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::driver::Plain;
+    use crate::fx::{RoleFx, TraitFx, TraitPulse};
+    use crate::kit::{Kit, Stats};
+    use crate::spec::{Kind, Objective, Resource, TargetDebuffs, UnitSpec};
+
+    /// `ad` attack damage once a second from t = 0, no resists, no crit, a
+    /// bar no fight fills.
+    fn cell(driver: &str, hp: f64, ad: f64, traits: Vec<TraitFx>) -> CellSpec {
+        let stats = Stats { as_: 1.0, armor: 0.0, mr: 0.0, mana: 1e6, initial_mana: 0.0, range: 4.0,
+                            crit_chance: 0.0, crit_mult: 1.4 };
+        CellSpec {
+            unit: UnitSpec { api: format!("Test_{driver}"), name: driver.to_string(), kind: Kind::Marksman,
+                             attack: true, objective: Objective::Carry, range: 4.0, cast_time: None,
+                             timing: None, timing_ad: None, timing_ap: None, has_forms: false,
+                             resource: Resource::Mana, extras: HashMap::new(), extra_kits: HashMap::new() },
+            star: 1, kit_base: Kit::for_test(stats, ad, hp, &[], Vec::new()), kit_ad: None, kit_ap: None,
+            clump: true, duration: 30.0, melee_reposition_seconds: 0.0, pressure: true, auto_pressure: false,
+            enemy_debuffs: EnemyDebuffs::default(), target_debuffs: TargetDebuffs::default(), immortal: false,
+            dummies: vec![DummySpec {
+                hp: 1.0, armor: 0.0, mr: 0.0, is_tank: false, nearby: true, position: None,
+                ad: 0.0, as_: 0.0, ability: 0.0, phys_share: 1.0,
+                mana_max: 0.0, mana_start: 0.0, mana_per_attack: 0.0, mana_from_damage: false,
+                attack_start: None, cast_interval: 0.0, cast_start: None, streams: 1 }],
+            crit_ev: 1.0, role: RoleFx::default(), traits, pool: Vec::new(), items: Vec::new(),
+            driver: driver.to_string(),
+        }
+    }
+
+    /// What `Entry::parse` builds, for a driver the registry does not list.
+    fn entry<D: Driver + Sync + 'static>(spec: CellSpec, lane: i64, front: bool) -> Entry {
+        let fx = build_fx_for(&spec, &[]);
+        let kit = spec.kit_for(fx.form);
+        let sheet = Sheet::new(&spec, kit, &fx);
+        let driver: Box<dyn ActorSeed> = Box::new(Seed(D::new(kit, &spec.unit)));
+        let clock = TeamClock::new(&fx);
+        let placeholder = make_dummies(&spec).pop().unwrap();
+        Entry { prepared: Arc::new(PreparedData { spec, fx, sheet, clock, placeholder, driver }),
+                position: Position { front, lane, priority: 0 } }
+    }
+
+    fn run(allies: Vec<Entry>, enemies: Vec<Entry>, duration: f64) -> MatchResult {
+        let spec = Spec { sides: [allies, enemies], duration, clump: true, initiative: 0, wound: 0.33,
+                          heal_procs: true, heal_after_death: true };
+        MatchResult::run(&spec, true, true)
+    }
+
+    /// (time, amount) of every `kind` event a side's champion `source` records from `src`.
+    fn events(result: &MatchResult, side: usize, source: usize, kind: &str, src: &str) -> Vec<(f64, f64)> {
+        result.traces.as_ref().unwrap().iter()
+            .filter(|e| e.side == side && e.source == source && e.event.kind == kind && e.event.src == src)
+            .map(|e| (e.event.t, e.event.amount)).collect()
+    }
+
+    fn classical() -> TraitFx {
+        TraitFx { api: "DA_Virtuosos19".to_string(), name: "Classical".to_string(),
+                  captivate: Some((0.1, 0.01, 6.0, 0.1)), ..TraitFx::default() }
+    }
+
+    /// Captivates every enemy for the whole fight once the world exists (its
+    /// name ends in 19, so its `init` runs then).
+    #[derive(Clone)]
+    struct Captivator19;
+    impl Driver for Captivator19 {
+        const NAME: &'static str = "Captivator19";
+        fn new(_k: &Kit, _u: &UnitSpec) -> Self { Captivator19 }
+        fn init(f: &mut Fight<Self>) {
+            let all = f.alive();
+            f.captivate(&all, 100.0);
+        }
+    }
+
+    #[test]
+    fn a_captivated_champion_deals_less_to_every_ally_and_classical_allies_share_the_amp() {
+        let allies = |traits: fn() -> Vec<TraitFx>| vec![
+            entry::<Captivator19>(cell("Captivator19", 1e6, 0.0, traits()), 3, false),
+            entry::<Plain>(cell("Driver", 1e6, 100.0, traits()), 2, true)];
+        let enemy = || vec![entry::<Plain>(cell("Driver", 1e6, 100.0, Vec::new()), 3, true)];
+        let plain = run(allies(Vec::new), enemy(), 10.0);
+        let shared = run(allies(|| vec![classical()]), enemy(), 10.0);
+        // The enemy hits the front ally for 100, Captivated for 90.
+        let before = events(&plain, 1, 0, "damage", "auto");
+        let after = events(&shared, 1, 0, "damage", "auto");
+        assert!(!before.is_empty() && before.len() == after.len());
+        for ((_, a), (_, b)) in before.iter().zip(&after) {
+            assert!((a - 100.0).abs() < 1e-9 && (b - 90.0).abs() < 1e-9, "{a} {b}");
+        }
+        // The ally that Captivated no one gains the 1% amp after six seconds
+        // of the shared Captivation, as the one that did.
+        let hits = events(&shared, 0, 1, "damage", "auto");
+        assert!(hits.iter().all(|&(t, v)| (v - if t >= 6.0 - 1e-9 { 101.0 } else { 100.0 }).abs() < 1e-9), "{hits:?}");
+        assert!(events(&plain, 0, 1, "damage", "auto").iter().all(|&(_, v)| (v - 100.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_captivated_champion_throws_roses_on_death() {
+        let allies = vec![entry::<Captivator19>(cell("Captivator19", 1000.0, 100.0, vec![classical()]), 3, true)];
+        let enemies = vec![entry::<Plain>(cell("Driver", 450.0, 100.0, Vec::new()), 3, true)];
+        let result = run(allies, enemies, 10.0);
+        assert_eq!(result.outcome, "win");
+        // Four hits of 90 taken, then 10% of 1000 healed when the enemy falls.
+        let roses = events(&result, 0, 0, "heal", "roses");
+        assert_eq!(roses.len(), 1);
+        assert!((roses[0].1 - 100.0).abs() < 1e-9, "{roses:?}");
+    }
+
+    #[test]
+    fn collab_counts_the_hits_a_champion_deals() {
+        let collab = TraitFx { api: "DA_Collab19".to_string(), name: "Collab".to_string(),
+                               adap_after_hits: Some((3.0, 0.5)), ..TraitFx::default() };
+        let allies = vec![entry::<Plain>(cell("Driver", 1e6, 100.0, vec![collab]), 3, false)];
+        let enemies = vec![entry::<Plain>(cell("Driver", 1e6, 0.0, Vec::new()), 3, true)];
+        let hits = events(&run(allies, enemies, 6.0), 0, 0, "damage", "auto");
+        // Inspired by the third hit it deals (it takes none): 50% more from the fourth.
+        let values: Vec<f64> = hits.iter().map(|&(_, v)| v).collect();
+        assert_eq!(values[..3], [100.0, 100.0, 100.0]);
+        assert!(values[3..].iter().all(|&v| (v - 150.0).abs() < 1e-9), "{values:?}");
+    }
+
+    #[test]
+    fn trickshot_ricochets_to_the_nearest_other_enemy() {
+        let trickshot = TraitFx { api: "DA_Trickshot19".to_string(), name: "Trickshot".to_string(),
+                                  ricochet: Some((1.0, 0.33)), ..TraitFx::default() };
+        let allies = vec![entry::<Plain>(cell("Driver", 1e6, 100.0, vec![trickshot]), 3, false)];
+        let enemies = vec![entry::<Plain>(cell("Driver", 1e6, 0.0, Vec::new()), 3, true),
+                           entry::<Plain>(cell("Driver", 1e6, 0.0, Vec::new()), 5, false)];
+        let result = run(allies, enemies, 3.0);
+        let primary = events(&result, 0, 0, "damage", "auto");
+        let bounces = events(&result, 0, 0, "damage", "ricochet");
+        assert_eq!(primary.len(), bounces.len());
+        assert!(bounces.iter().all(|&(_, v)| (v - 33.0).abs() < 1e-9), "{bounces:?}");
+        let struck: Vec<i64> = result.traces.as_ref().unwrap().iter()
+            .filter(|e| e.side == 0 && e.event.kind == "damage" && e.event.src == "ricochet")
+            .map(|e| e.event.target).collect();
+        assert!(struck.iter().all(|&t| t == 1));
+    }
+
+    #[test]
+    fn combat_start_songs_stun_and_burn_the_real_enemies() {
+        let song = TraitFx { api: "DA_KDA19".to_string(), name: "K/DA".to_string(),
+                             pulses: vec![TraitPulse { after: 0.0, count: 1.0, stun_all: 2.0,
+                                                       max_hp_dot: (0.1, 2.0), ..TraitPulse::default() }],
+                             ..TraitFx::default() };
+        let allies = vec![entry::<Plain>(cell("Driver", 1e6, 0.0, vec![song]), 3, false)];
+        let enemies = vec![entry::<Plain>(cell("Driver", 1e6, 100.0, Vec::new()), 3, true)];
+        let result = run(allies, enemies, 5.0);
+        let attacks = events(&result, 1, 0, "attack", "");
+        assert!(attacks.first().is_some_and(|&(t, _)| t >= 2.0 - 1e-9), "{attacks:?}");
+        // 10% of a million health over two seconds, none of it on the placeholders.
+        let burn: f64 = events(&result, 0, 0, "damage", "trait damage").iter().map(|&(_, v)| v).sum();
+        assert!((burn - 1e5).abs() < 1e-6, "{burn}");
+    }
 }

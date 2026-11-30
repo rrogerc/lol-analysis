@@ -20,7 +20,7 @@ const tearly = { data: null, req: 0, controller: null, promise: null, loading: f
                  cards: new Map(), openBoards: new Set() };
 const tflex = { catalog: null, metaReq: 0, metaLoading: null, controller: null, loading: false,
                 cost: 4, cores: [], coreSearch: "", preference: "breadth", minCost: 1, minFrontline: 3, allowFive: false,
-                locked: [], lockSearch: "", searchReq: 0, searching: false, boards: [], key: null,
+                locked: [], lockSearch: "", unlocked: [], unlockSearch: "", searchReq: 0, searching: false, boards: [], key: null,
                 expanded: 0, pairsDone: 0, pairsTotal: 0, sort: "score", order: "desc", page: 1,
                 lobbyProfile: null, lobbyPlayers: 7, lobbyDevelopment: 0.5, lobbyOverrides: {}, lobbySearch: "", lobbyReq: 0,
                 lobbySwapBoards: new Map(),
@@ -67,6 +67,94 @@ function tftUnitTraits(unit) {
     { api: name, name, icon: null, levels: [], styles: [] });
 }
 
+// Two shop units can share a name (Set 19's two Akalis). Wherever both can
+// appear, the name carries its first trait the other lacks, else its role.
+function tftUnitName(unit) {
+  if (!unit) return "";
+  const twins = (tstate.meta?.units || []).filter(other => other.name === unit.name && other.slug !== unit.slug);
+  if (!twins.length) return unit.name;
+  const shared = new Set(twins.flatMap(other => other.traits || []));
+  const tag = (unit.traits || []).find(trait => !shared.has(trait))
+    || (twins.every(other => other.role !== unit.role) ? unit.role : unit.slug);
+  return `${unit.name} (${tag})`;
+}
+
+function tftUnitNameByApi(api, fallback) {
+  const unit = (tstate.meta?.units || []).find(u => u.api === api);
+  return unit ? tftUnitName(unit) : fallback;
+}
+
+// A unique trait the unit's own driver models (Set 19: "Part of X's kit") is
+// in neither of its modeled and unmodeled lists: it applies in every fight.
+function tftKitTrait(unit, trait) {
+  return trait?.modeled === true && Array.isArray(unit.traitsUnmodeled)
+    && !(unit.traitsModeled || []).includes(trait.name) && !unit.traitsUnmodeled.includes(trait.name);
+}
+
+// K/DA's breakpoints count its members' total star levels, not units.
+function tftCountsStars(trait) { return trait?.count === "stars"; }
+
+// Units whose bar is not mana. Set 18 keeps the wording its results were
+// published with (its Ammo and manaless units still read "0 casts").
+const TFT_RESOURCES = {
+  Ammo: { casts: false, short: "Ammo, no mana", note: "No mana bar: its ability comes with its attacks (Ammo).",
+          none: "no cast (Ammo, no mana bar)" },
+  None: { casts: false, short: "No mana", note: "No mana bar: its ability is passive.",
+          none: "no cast (no mana bar)" },
+  Time: { casts: true, short: "Casts on a timer", note: "No mana bar: it casts on a timer (Time).",
+          none: "no cast yet (timer, no mana bar)" },
+};
+function tftResource(unit) {
+  return unit && (tstate.meta?.set ?? 18) > 18 ? TFT_RESOURCES[unit.resource] || null : null;
+}
+function tftCastText(unit, casts) {
+  if ((tstate.meta?.set ?? 18) <= 18) return `${casts} casts`;
+  const resource = tftResource(unit), count = `${casts} ${casts === 1 ? "cast" : "casts"}`;
+  if (!resource) return count;
+  if (!casts) return resource.none;
+  return resource.casts ? `${count} on its timer` : count;
+}
+
+function tftSelectedMeta(unit, build = null) {
+  const resource = tftResource(unit);
+  return `${unit.cost} cost · ${build?.role || unit.role} · ${build?.form ? `${build.form} form · ${build.range} range` : unit.ability}` +
+    (resource ? ` · ${resource.short}` : "");
+}
+
+// "1–3" for one run of costs; "4, 5 and 7" for several.
+function tftCostList(costs) {
+  const sorted = [...new Set(costs)].sort((a, b) => a - b);
+  const run = sorted.every((cost, i) => !i || cost === sorted[i - 1] + 1);
+  if (run) return sorted.length > 1 ? `${sorted[0]}–${sorted.at(-1)}` : String(sorted[0] ?? "");
+  return `${sorted.slice(0, -1).join(", ")} and ${sorted.at(-1)}`;
+}
+
+// [[star, costs]] for the leaderboard's "Best available": each unit's highest star.
+function tftBestStarGroups(m = tstate.meta) {
+  const groups = new Map();
+  for (const unit of m?.units || []) {
+    const best = Math.max(...(unit.stars || m.stars || [2]));
+    if (!groups.has(best)) groups.set(best, []);
+    groups.get(best).push(unit.cost);
+  }
+  return [...groups].sort(([a], [b]) => b - a).map(([star, costs]) => [star, [...new Set(costs)].sort((a, b) => a - b)]);
+}
+
+function tftBoardStarHint(key, m = tstate.meta) {
+  const units = m?.units || [];
+  if (key === "best") return tftBestStarGroups(m).map(([star, costs]) => `${star}★ for ${tftCostList(costs)} costs`).join(" · ") + ".";
+  const star = Number(key.slice(1)), has = unit => (unit.stars || m.stars || []).includes(star);
+  return units.every(has) ? `Every champion at ${star}★.`
+    : `Only ${tftCostList(units.filter(has).map(unit => unit.cost))} cost champions are included at ${star}★.`;
+}
+
+function tftBoardStarMethod(m = tstate.meta) {
+  const top = Math.max(...(m?.stars || [3])), units = m?.units || [];
+  const has = unit => (unit.stars || m.stars || []).includes(top);
+  return `Best available uses ${tftBestStarGroups(m).map(([star, costs]) => `${star}★ for ${tftCostList(costs)} costs`).join(" and ")}.` +
+    (units.every(has) ? "" : ` The ${top}★ board only includes ${tftCostList(units.filter(has).map(unit => unit.cost))} costs.`);
+}
+
 function tftTraitTier(trait, index) {
   // The snapshot uses MetaTFT style codes, which differ from CDragon's codes.
   return ({ 1: "Bronze", 3: "Silver", 4: "Gold", 5: "Prismatic", 6: "Unique" })[trait.styles?.[index]] || "Active";
@@ -74,10 +162,12 @@ function tftTraitTier(trait, index) {
 
 function tftTraitStatus(unit, trait, context) {
   const bonus = unit.traitBonuses?.[context]?.find(b => b.api === trait.api);
+  if (!bonus && tftKitTrait(unit, trait))
+    return { bonus: null, kit: true, count: "", tier: tftTraitTier(trait, 0), label: "Part of the kit" };
   if (!bonus) return { bonus: null, count: "", tier: "", label:
     (unit.traitsModeled || []).includes(trait.name) ? "Inactive" : "Not modeled" };
   const next = (trait.levels || []).find(level => level > bonus.breakpoint) ?? bonus.breakpoint;
-  const count = `${bonus.breakpoint}/${next}`;
+  const count = `${bonus.breakpoint}/${next}${tftCountsStars(trait) ? "★" : ""}`;
   const tier = tftTraitTier(trait, (trait.levels || []).indexOf(bonus.breakpoint));
   return { bonus, count, tier, label: `${count} · ${tier}` };
 }
@@ -86,13 +176,16 @@ function tftTraitStatus(unit, trait, context) {
 function tftChampionTooltip(unit, entry = null) {
   const subtitle = [entry && `${entry.star}★`, `${unit.cost} cost`, entry?.form && `${entry.form} form`,
     entry?.role || unit.role, entry && Number.isFinite(entry.range) && `${entry.range} range`].filter(Boolean).join(" · ");
-  return [tftTooltipHead(unit.icon, unit.name, subtitle),
+  const resource = tftResource(unit);
+  return [tftTooltipHead(unit.icon, tftUnitName(unit), subtitle),
     tftText("p", `Ability: ${unit.ability || "\u2014"}`),
+    ...(resource ? [tftText("p", resource.note, "sub")] : []),
     ...tftUnitTraits(unit).map(trait => {
       const row = document.createElement("div");
       row.className = "tft-tooltip-trait";
-      row.append(tftIcon(trait.icon, trait.name, true), tftText("strong", trait.name),
-        tftText("span", (trait.levels || []).join(" / "), "sub"));
+      const levels = tftKitTrait(unit, trait) ? "part of the kit"
+        : (trait.levels || []).map(level => tftCountsStars(trait) ? `${level}★` : level).join(" / ");
+      row.append(tftIcon(trait.icon, trait.name, true), tftText("strong", trait.name), tftText("span", levels, "sub"));
       return row;
     }),
     tftText("p", "Select this champion to inspect its trait bonuses below.", "sub")];
@@ -101,50 +194,57 @@ function tftChampionTooltip(unit, entry = null) {
 function tftTraitTooltip(unit, trait, context = tstate.traits) {
   const status = tftTraitStatus(unit, trait, context), bonus = status.bonus;
   const modeled = (unit.traitsModeled || []).includes(trait.name);
+  const stars = tftCountsStars(trait), counted = stars ? "star levels" : "units";
   const content = [tftTooltipHead(trait.icon, trait.name, bonus ? `Simulated: ${status.label}` : status.label, true)];
   if (trait.description) content.push(tftText("p", trait.description));
-  if (trait.levels?.length) {
-    content.push(tftText("p", "Breakpoints · units needed", "sub"));
+  // A kit trait's one breakpoint is the unit itself: nothing to count.
+  if (trait.levels?.length && !status.kit) {
+    content.push(tftText("p", stars ? "Breakpoints · total star levels needed" : "Breakpoints · units needed", "sub"));
     const levels = document.createElement("div");
     levels.className = "tft-breakpoints";
     levels.append(...trait.levels.map((level, i) => {
       const tier = tftTraitTier(trait, i), prismatic = tier === "Prismatic";
-      const el = tftText("span", `${level} · ${tier}`, "tft-breakpoint tft-tier" +
+      const el = tftText("span", `${level}${stars ? "★" : ""} · ${tier}`, "tft-breakpoint tft-tier" +
         (bonus?.breakpoint === level ? " active" : "") + (prismatic ? " prismatic" : ""));
       el.dataset.tier = tier.toLowerCase();
-      el.title = `${level} units · ${tier}`;
+      el.title = `${level} ${counted} · ${tier}`;
       return el;
     }));
     content.push(levels);
   }
-  const heading = bonus ? `Applied in this fight: ${bonus.breakpoint} ${trait.name}`
+  const heading = bonus ? (stars ? `Applied in this fight: ${trait.name} at ${bonus.breakpoint}★`
+      : `Applied in this fight: ${bonus.breakpoint} ${trait.name}`)
+    : status.kit ? "Part of this champion’s kit: its own driver models it in every fight, whatever the trait setting."
     : modeled ? "No bonus applied with the current trait setting."
     : "This trait is not included in the build calculation.";
   content.push(tftText("p", heading, "tft-bonus-note"));
-  if (bonus) content.push(tftText("p", "Count = simulated units / next breakpoint; at the final breakpoint both numbers match.", "sub"));
+  if (bonus) content.push(tftText("p", stars
+    ? "Count = the members’ total star levels / next breakpoint; at the final breakpoint both numbers match."
+    : "Count = simulated units / next breakpoint; at the final breakpoint both numbers match.", "sub"));
   for (const note of bonus?.notes || []) content.push(tftText("p", note));
   const preview = !bonus && !trait.description && unit.traitBonuses?.high?.find(b => b.api === trait.api);
   if (preview) {
-    content.push(tftText("p", `Preview at ${preview.breakpoint} units (currently inactive):`, "sub"));
+    content.push(tftText("p", `Preview at ${preview.breakpoint} ${counted} (currently inactive):`, "sub"));
     preview.notes.forEach(note => content.push(tftText("p", note)));
-  } else if (!bonus && trait.note) content.push(tftText("p", trait.note, "sub"));
+  } else if (!bonus && !status.kit && trait.note) content.push(tftText("p", trait.note, "sub"));
   return content;
 }
 
 function renderTftSelected(unit) {
   hideTftTooltip();
   document.getElementById("tft-selected").dataset.cost = unit.cost;
-  document.getElementById("tft-selected-name").textContent = unit.name;
+  document.getElementById("tft-selected-name").textContent = tftUnitName(unit);
   document.getElementById("tft-selected-icon").replaceChildren(tftIcon(unit.icon, unit.name));
-  document.getElementById("tft-selected-meta").textContent = `${unit.cost} cost · ${unit.role} · ${unit.ability}`;
+  document.getElementById("tft-selected-meta").textContent = tftSelectedMeta(unit);
   document.getElementById("tft-selected-traits").replaceChildren(...tftUnitTraits(unit).map(trait => {
     const bonus = unit.traitBonuses?.[tstate.traits]?.find(b => b.api === trait.api);
-    const modeled = (unit.traitsModeled || []).includes(trait.name);
+    const modeled = (unit.traitsModeled || []).includes(trait.name), kit = !bonus && tftKitTrait(unit, trait);
     const btn = document.createElement("button");
     btn.className = "tft-trait-chip";
     btn.dataset.trait = trait.api;
-    btn.dataset.active = String(!!bonus);
-    const status = bonus ? `${bonus.breakpoint} active` : modeled ? "inactive" : "not modeled";
+    btn.dataset.active = String(!!bonus || kit);
+    const status = bonus ? `${bonus.breakpoint}${tftCountsStars(trait) ? "★" : ""} active`
+      : kit ? "part of the kit" : modeled ? "inactive" : "not modeled";
     btn.setAttribute("aria-label", `${trait.name}, ${status}. Show trait details.`);
     btn.append(tftIcon(trait.icon, trait.name, true), tftText("span", trait.name), tftText("small", status));
     bindTftTooltip(btn, () => tftTraitTooltip(unit, trait), true);
@@ -173,7 +273,11 @@ function tftEnemyFormation(dummy, geometry) {
 function renderTftFight(unit, scenario = null, build = null) {
   const objective = build?.objective || unit.objective;
   const tank = objective === "tank", pressured = typeof build?.pressure === "boolean" ? build.pressure : objective !== "carry";
-  const nearestThree = tank && unit.name === "Hecarim";
+  // Set 18's Hecarim sends riders at his three nearest enemies. The payload
+  // has no targeting field and no Set 19 kit has this rule, so the marks stay
+  // with him (a payload without a set number is Set 18's).
+  const nearestThree = tank && unit.name === "Hecarim" && (tstate.meta?.set ?? 18) === 18;
+  const name = tftUnitName(unit);
   const threatKey = scenario?.threat || tstate.threat;
   const dm = scenario?.dummy || (tank ? tstate.meta.tankDummies?.[threatKey] : null) || tstate.meta.dummy;
   const preview = document.querySelector(".tft-fight-preview");
@@ -236,7 +340,7 @@ function renderTftFight(unit, scenario = null, build = null) {
       y: target.frontline ? 150 : 60 };
   });
   node("title", { id: "tft-diagram-title" }, tank
-    ? `${group(frontCount, "frontliner")} and ${group(backCount, "backliner")} focus ${unit.name}`
+    ? `${group(frontCount, "frontliner")} and ${group(backCount, "backliner")} focus ${name}`
     : `${clump ? "Clumped" : "Spread"} enemy formation: ${formation.slots.length} targets`);
   node("desc", { id: "tft-diagram-desc" }, `${formation.slots.length} enemies: ${summary}. ` +
     (tank ? "Arrows show incoming damage; enemies stay alive throughout the survival test. "
@@ -270,7 +374,7 @@ function renderTftFight(unit, scenario = null, build = null) {
   if (tank) node("path", { d: "M 210 232 L 236 241 L 232 265 Q 226 282 210 289 Q 194 282 188 265 L 184 241 Z", fill: "var(--s1)" });
   else node("circle", { cx: 210, cy: 260, r: 18, fill: "var(--s1)" });
   node("text", { x: 210, y: tank ? 262 : 264, class: "tft-diagram-you" }, tank ? "Tank" : "You");
-  node("text", { x: 210, y: 315, class: "tft-diagram-number" }, unit.name);
+  node("text", { x: 210, y: 315, class: "tft-diagram-number" }, name);
   const movementDelay = !tank && Number.isFinite(dm.meleeRepositionSeconds) && dm.meleeRepositionSeconds > 0
     ? dm.meleeRepositionSeconds : null;
   const layoutNote = formation.positioned ? "Enemy positions come from the simulation’s fixed formation. " : "Enemy positions are schematic. ";
@@ -287,7 +391,7 @@ function renderTftFight(unit, scenario = null, build = null) {
       : "Schematic layout showing target order. Exact hex paths and movement are not simulated."));
   const medianNote = `Other target defenses use the saved ${dm.star ? `${dm.star}★ ` : ""}group medians.`;
   document.getElementById("tft-dummy-intro").textContent = tank
-    ? `${formation.slots.length} attackers focus ${unit.name}: ${summary}. Enemies stay alive while your tank and any on-death body hold them. ${coverage}`
+    ? `${formation.slots.length} attackers focus ${name}: ${summary}. Enemies stay alive while your tank and any on-death body hold them. ${coverage}`
     : `${formation.slots.length} test targets: ${summary}. ` +
       (mainCount ? `${mainCount === 1 ? "The main tank has" : "The main tanks have"} fixed benchmark HP and resistances. ` : "") +
       `${medianNote} ${coverage}`;
@@ -331,7 +435,7 @@ function renderTftFight(unit, scenario = null, build = null) {
     ...(dm.threat ? dm.slots.map((slot, i) => tftText("p", `${i + 1} · ${slotLabel(slot, i)}: ${number(slot.ad * dm.critEv)} average physical damage per attack including crit, first at ${number(slot.attackStart)}s and then every ${number(1 / slot.as)}s; ${number(slot.ability)} damage per cast (${Math.round(slot.physicalShare * 100)}% physical), first at ${number(slot.castStart)}s and then every ${number(slot.castInterval)}s. Damage is shown before your defenses.`)) : []),
     ...(threat?.referenceCarries?.length ? [
       tftText("p", "Backline pressure is calibrated from these 2★, three-item carry builds. Each reference attacks one target with zero armor and MR, no trait bonuses and no enemy deaths. All presets share this damage budget; the selected preset changes the backline damage mix and timing."),
-      ...threat.referenceCarries.map(carry => tftText("p", `${carry.star}★ ${carry.name} with ${carry.items.join(", ")}: ${number(carry.dps)} damage/s over ${number(carry.duration)}s.`)),
+      ...threat.referenceCarries.map(carry => tftText("p", `${carry.star}★ ${tftUnitNameByApi(carry.api, carry.name)} with ${carry.items.join(", ")}: ${number(carry.dps)} damage/s over ${number(carry.duration)}s.`)),
     ] : []),
   ] : pressured ? dm.slots.map((slot, i) =>
     tftText("p", `${i + 1}: ${number(slot.ad)} attack damage at ${number(slot.as)} attacks/s; ${number(slot.ability)} damage per cast (${Math.round(slot.physicalShare * 100)}% physical). Mana: ${number(slot.manaStart)}/${number(slot.manaMax)}, +${number(slot.manaPerAttack)} per attack${slot.manaFromDamage ? " and mana from damage taken" : ""}.`)) : [];
@@ -393,7 +497,7 @@ function renderTftUnits() {
     const title = document.createElement("h3");
     title.id = `tft-cost-${cost}`;
     title.textContent = `${cost} cost`;
-    const members = units.filter(u => u.cost === cost).sort((a, b) => a.name.localeCompare(b.name));
+    const members = units.filter(u => u.cost === cost).sort((a, b) => tftUnitName(a).localeCompare(tftUnitName(b)));
     const count = document.createElement("span");
     count.textContent = `${members.length} ${members.length === 1 ? "champion" : "champions"}`;
     heading.append(title, count);
@@ -404,14 +508,14 @@ function renderTftUnits() {
       btn.className = "tft-unit";
       btn.dataset.key = u.slug;
       btn.dataset.richTooltip = "true";
-      btn.setAttribute("aria-label", `${u.name}, ${u.cost} cost, ${u.role}. Traits: ${u.traits.join(", ")}.`);
+      btn.setAttribute("aria-label", `${tftUnitName(u)}, ${u.cost} cost, ${u.role}. Traits: ${u.traits.join(", ")}.`);
       const text = document.createElement("span");
       text.className = "tft-unit-text";
       const traits = document.createElement("span");
       traits.className = "tft-unit-traits";
       traits.setAttribute("aria-hidden", "true");
       traits.append(...tftUnitTraits(u).map(t => tftIcon(t.icon, t.name, true)));
-      text.append(tftText("span", u.name, "tft-unit-name"), traits);
+      text.append(tftText("span", tftUnitName(u), "tft-unit-name"), traits);
       btn.append(tftIcon(u.icon, u.name), text);
       bindTftTooltip(btn, () => tftChampionTooltip(u));
       btn.addEventListener("click", () => {
@@ -440,7 +544,7 @@ function renderTftUnits() {
 }
 
 function renderTftStars() {
-  // the star levels this unit is simulated at (no 3★ for 4- and 5-costs)
+  // the star levels this unit is simulated at (set by cost: no 3★ above 3-costs)
   const m = tstate.meta, u = m.units.find(x => x.slug === tstate.unit);
   const stars = u?.stars || m.stars;
   tstate.star = tftStarFor(u);
@@ -600,7 +704,8 @@ function renderTftLeaderboardControls() {
   tftSeg("tft-board-mode-seg", [{ key: "damage", label: "Damage" }, { key: "tanks", label: "Tanks" }],
     k => { tboard.mode = k; renderTftLeaderboard(); updateHash(true); }, false);
   tftSeg("tft-board-star-seg", [{ key: "best", label: "Best available" },
-    ...[1, 2, 3].map(s => ({ key: `s${s}`, label: `${s}★` }))], k => scenario("star", k), false);
+    ...(m.stars || [1, 2, 3]).map(s => ({ key: `s${s}`, label: `${s}★` }))], k => scenario("star", k), false);
+  document.getElementById("tft-board-star-method").textContent = tftBoardStarMethod(m);
   tftSeg("tft-board-trait-seg", ["low", "high"].filter(key => key in m.traitContexts).map(key => ({
     key, label: { low: "First breakpoint", high: "Max non-prismatic" }[key], title: m.traitContexts[key] })),
     k => scenario("traits", k), false);
@@ -639,9 +744,7 @@ function renderTftLeaderboard() {
   tftActive("tft-board-role-seg", tboard.role);
   document.getElementById("tft-board-threat-setting").hidden = !tank;
   document.getElementById("tft-board-role-seg").hidden = tank;
-  document.getElementById("tft-board-star-hint").textContent = tboard.star === "best"
-    ? "3★ for 1–3 costs · 2★ for 4–5 costs."
-    : tboard.star === "s3" ? "Only 1–3 cost champions are included at 3★." : `Every champion at ${tboard.star.slice(1)}★.`;
+  document.getElementById("tft-board-star-hint").textContent = tftBoardStarHint(tboard.star);
   const enemyFormation = tftEnemyFormation(tstate.meta?.dummy, "clump");
   const formation = document.getElementById("tft-board-formation");
   formation.textContent = enemyFormation.slots.length
@@ -691,6 +794,7 @@ function renderTftLeaderboard() {
   const number = value => Number.isFinite(value) ? Math.round(value).toLocaleString("en-US") : "\u2014";
   document.querySelector("#tft-board-table tbody").replaceChildren(...rows.map(r => {
     const row = document.createElement("tr"), unit = units.get(r.unit), p = r.performance;
+    const name = unit ? tftUnitName(unit) : r.unitName;
     row.dataset.unit = r.unit;
     row.dataset.star = r.star;
     row.dataset.rank = r.rank;
@@ -700,16 +804,16 @@ function renderTftLeaderboard() {
     champion.className = "tft-board-champion";
     champion.dataset.unit = r.unit;
     const unitTraits = unit ? tftUnitTraits(unit) : [];
-    champion.setAttribute("aria-label", `${r.unitName}, ${r.star} stars, ${r.cost} cost.`
+    champion.setAttribute("aria-label", `${name}, ${r.star} stars, ${r.cost} cost.`
       + (unitTraits.length ? ` Traits: ${unitTraits.map(trait => trait.name).join(", ")}.` : "")
       + " Open this champion’s builds.");
     const text = document.createElement("span");
     text.className = "tft-board-champion-text";
-    text.append(tftText("span", r.unitName, "tft-unit-name"),
+    text.append(tftText("span", name, "tft-unit-name"),
       tftText("span", `${r.star}★ · ${r.cost} cost · ${r.form
         ? `${r.form} form · ${r.role || r.objective}${Number.isFinite(r.range) ? ` · ${r.range} range` : ""}`
         : r.objective === "fighter" ? "Fighter" : tank ? "Tank" : "Carry"}`, "tft-board-unit-meta"));
-    champion.append(tftIcon(unit?.icon, r.unitName), text);
+    champion.append(tftIcon(unit?.icon, name), text);
     if (unit) bindTftTooltip(champion, () => tftChampionTooltip(unit, r));
     champion.addEventListener("click", () => openTftLeaderboardEntry(r));
     const championCell = document.createElement("td"), items = document.createElement("td");
@@ -827,8 +931,9 @@ function tftCompositionTeamCode(composition, planner) {
   if (codes.some(code => typeof code !== "string" || !/^[0-9a-f]{3}$/.test(code) || code === "000") ||
       new Set(codes).size !== codes.length)
     throw new Error("An in-game champion ID is unavailable for this board.");
-  // Planner slots are champions, not occupied team slots: Elder appears once.
-  // V2 contains roster IDs only, without items, stars, positions or Alpha marks.
+  // Planner slots are champions, not occupied team slots: a two-slot champion
+  // (Set 18's Elder Dragon, Set 19's Baron Nashor) appears once; the catalog's
+  // unitNotes say where that is unverified. V2 contains roster IDs only.
   return `02${codes.join("").padEnd(30, "0")}TFTSet${planner.set}`;
 }
 
@@ -871,7 +976,11 @@ function tftCompositionCopyButton(composition, planner = tstate.meta?.teamPlanne
     ? composition.cores.map(slug => composition.units.find(unit => unit.slug === slug)?.name || slug).join(" + ")
     : `${carry?.name || composition.mainCarry} and ${tank?.name || composition.mainTank}`;
   button.setAttribute("aria-label", `Copy level ${composition.level || 8} board for ${names} to TFT Team Planner`);
-  button.title = "Paste into TFT’s Team Planner. Copies champions; items, stars, positions and Alpha marks are not included.";
+  // The catalog states what a code leaves out and any unverified champion entry (Set 19's two-slot Baron).
+  const unitNotes = (composition.units || []).map(unit => planner?.unitNotes?.[unit.api]).filter(note => typeof note === "string" && note);
+  const caveat = unitNotes.length ? ` ${unitNotes.join(" ")}` : "";
+  button.title = `Paste into TFT’s Team Planner. ${typeof planner?.copyNote === "string" && planner.copyNote
+    ? planner.copyNote : "Copies champions; items, stars, positions and Alpha marks are not included."}${caveat}`;
   const status = tftText("span", "", "tft-comp-copy-status");
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
@@ -891,7 +1000,7 @@ function tftCompositionCopyButton(composition, planner = tstate.meta?.teamPlanne
     status.textContent = "";
     try {
       await tftCopyTeamCode(code);
-      status.textContent = "Copied! Paste in Team Planner.";
+      status.textContent = `Copied! Paste in Team Planner.${caveat}`;
       manual?.remove();
       manual = null;
     } catch (_) {
@@ -984,18 +1093,30 @@ function tftFlexCatalog(raw) {
   if (raw?.schema !== "tft-trait-flex-v1" || !raw.revision || raw.level !== 8 || raw.boardSlots !== 8 ||
       !Array.isArray(raw.units) || !raw.units.length || !Array.isArray(raw.traits))
     throw new Error("Unexpected trait catalog. Try again after the next TFT publication.");
+  // A set's extra trait and unit rules ride on optional fields, so a catalog
+  // without them (Set 18) normalizes to exactly the objects it always did.
   const traits = raw.traits.map(trait => {
-    if (typeof trait?.api !== "string" || !trait.api || typeof trait.name !== "string" || !Array.isArray(trait.levels))
+    if (typeof trait?.api !== "string" || !trait.api || typeof trait.name !== "string" || !Array.isArray(trait.levels) ||
+        (trait.count !== undefined && !["units", "stars"].includes(trait.count)) ||
+        (trait.scored !== undefined && typeof trait.scored !== "boolean") ||
+        (trait.questLevels !== undefined && !Array.isArray(trait.questLevels)))
       throw new Error("Unexpected trait definitions.");
     const levels = [...new Set(trait.levels.filter(level => Number.isInteger(level) && level > 0))].sort((a, b) => a - b);
-    return { api: trait.api, name: trait.name, icon: trait.icon, levels, sharedLevels: levels.filter(level => level >= 2) };
+    const questLevels = [...new Set((trait.questLevels || []).filter(level => Number.isInteger(level) && level > 0))].sort((a, b) => a - b);
+    return { api: trait.api, name: trait.name, icon: trait.icon, levels, sharedLevels: levels.filter(level => level >= 2),
+      ...(trait.count === "stars" ? { stars: true } : {}), ...(questLevels.length ? { questLevels } : {}),
+      ...(trait.scored === false ? { scored: false } : {}) };
   }).sort((a, b) => a.api.localeCompare(b.api));
   if (new Set(traits.map(trait => trait.api)).size !== traits.length) throw new Error("Duplicate trait definitions.");
   const traitsByApi = new Map(traits.map((trait, index) => [trait.api, { ...trait, index }]));
+  const unscored = traits.some(trait => trait.scored === false);
   const units = raw.units.map(unit => {
+    const tier = unit?.tier === undefined ? unit?.cost : unit.tier;
     if (typeof unit?.api !== "string" || !unit.api || typeof unit.slug !== "string" || !unit.slug ||
-        typeof unit.name !== "string" || !Number.isInteger(unit.cost) || unit.cost < 1 || unit.cost > 5 ||
-        !Number.isInteger(unit.slotCost) || unit.slotCost < 1 || unit.slotCost > 2 || !Array.isArray(unit.traitApis))
+        typeof unit.name !== "string" || !Number.isInteger(unit.cost) || unit.cost < 1 ||
+        !Number.isInteger(tier) || tier < 1 || tier > 5 || (unit.tier !== undefined && unit.cost <= 5 && unit.tier !== unit.cost) ||
+        !Number.isInteger(unit.slotCost) || unit.slotCost < 1 || unit.slotCost > 8 || !Array.isArray(unit.traitApis) ||
+        (unit.locked !== undefined && typeof unit.locked !== "boolean"))
       throw new Error("Unexpected unit definitions.");
     const traitApis = [...new Set(unit.traitApis)].sort();
     const traitContributions = {}, contributions = [];
@@ -1005,10 +1126,16 @@ function tftFlexCatalog(raw) {
       traitContributions[api] = count;
       contributions.push([trait.index, count]);
     }
+    // Coverage asks a core to reach a trait the board builds. A core whose
+    // only traits are unscored (unique) is covered by those, always active.
+    const scoredApis = traitApis.filter(api => traitsByApi.get(api).scored !== false);
     return { api: unit.api, slug: unit.slug, name: unit.name, cost: unit.cost, icon: unit.icon,
       role: unit.role || unit.kind || unit.objective || "", kind: unit.kind, objective: unit.objective, range: unit.range,
       frontline: unit.frontline === true, backline: unit.backline === true, slotCost: unit.slotCost,
-      traitApis, traitContributions, contributions };
+      traitApis, traitContributions, contributions,
+      ...(tier !== unit.cost ? { tier } : {}),
+      ...(unit.locked === true ? { locked: true, unlock: unit.unlock && typeof unit.unlock === "object" ? { ...unit.unlock } : {} } : {}),
+      ...(unscored ? { coverageTraits: scoredApis.length ? scoredApis : traitApis } : {}) };
   }).sort((a, b) => a.api.localeCompare(b.api));
   if (new Set(units.map(unit => unit.api)).size !== units.length || new Set(units.map(unit => unit.slug)).size !== units.length)
     throw new Error("Duplicate units in the trait catalog.");
@@ -1016,7 +1143,75 @@ function tftFlexCatalog(raw) {
     set: raw.set, patch: raw.patch, level: 8, boardSlots: 8, units, traits, traitsByApi,
     unitsBySlug: new Map(units.map(unit => [unit.slug, unit])), teamPlanner: raw.teamPlanner,
     shop: raw.shop ? JSON.parse(JSON.stringify(raw.shop)) : null,
-    lobbyStats: raw.lobbyStats ? JSON.parse(JSON.stringify(raw.lobbyStats)) : null };
+    lobbyStats: raw.lobbyStats ? JSON.parse(JSON.stringify(raw.lobbyStats)) : null,
+    costs: [...new Set(units.map(unit => unit.cost))].sort((a, b) => a - b),
+    starTraits: traits.some(trait => trait.stars), unscored, questLocks: units.some(unit => unit.locked),
+    limitations: Array.isArray(raw.limitations) ? raw.limitations.filter(text => typeof text === "string" && text) : [] };
+}
+
+// A unit's shop tier: its cost, unless it rolls in a lower tier (Set 19's 7-costs).
+function tftFlexTier(unit) { return unit.tier || unit.cost; }
+// The star level a unit's gold target buys: 9 copies is 3★, 3 is 2★, 1 is 1★.
+function tftFlexStars(copies) { return copies === 9 ? 3 : copies === 3 ? 2 : 1; }
+
+function tftFlexAvailability(options) {
+  const unlocked = new Set(options?.unlocked || []);
+  return unit => !unit.locked || unlocked.has(unit.slug);
+}
+
+// Kept units used to be called locked; a set with quest-locked champions says "stop keeping" instead.
+function tftFlexRelease(catalog, capital = true) {
+  return catalog?.questLocks ? (capital ? "Stop keeping" : "stop keeping") : (capital ? "Unlock" : "unlock");
+}
+
+// Costs above 4 that the 5-cost switch admits: "5-cost", or "5- and 7-cost".
+function tftFlexHighCostLabel(catalog) {
+  const high = (catalog?.costs || [5]).filter(cost => cost > 4);
+  return high.length > 1 ? `${high.slice(0, -1).join("-, ")}- and ${high.at(-1)}-cost` : `${high[0] || 5}-cost`;
+}
+
+// "1–4", "1–5", or "1–5 and 7" when the 5-cost switch also admits 7-costs.
+function tftFlexCostRange(catalog, minCost, allowHigh) {
+  const above = allowHigh ? (catalog?.costs || []).filter(cost => cost > 5) : [];
+  return `${minCost}–${allowHigh ? 5 : 4}${above.length ? ` and ${above.join(", ")}` : ""}`;
+}
+
+// The shop this player rolls: tiers hold their open champions plus the
+// locked ones marked unlocked. A catalog without locks keeps its shop object.
+function tftFlexShop(catalog, unlocked = tflex.unlocked) {
+  const shop = catalog?.shop;
+  if (!shop || !Array.isArray(shop.lockedCounts)) return shop || null;
+  const extra = [0, 0, 0, 0, 0];
+  for (const slug of new Set(unlocked || [])) {
+    const unit = catalog.unitsBySlug.get(slug);
+    if (unit?.locked) ++extra[tftFlexTier(unit) - 1];
+  }
+  return { ...shop, championCounts: shop.championCounts.map((count, index) => count + extra[index]) };
+}
+
+// Traits that count star levels (K/DA) depend on each unit's star target,
+// which the core cost sets. Each core cost gets its own unit objects with
+// those contributions; a catalog without such traits is its own view.
+const tftFlexStarViews = new WeakMap();
+function tftFlexStarView(catalog, coreCost) {
+  if (!catalog?.starTraits) return catalog;
+  catalog = catalog.starBase || catalog;
+  let views = tftFlexStarViews.get(catalog);
+  if (!views) tftFlexStarViews.set(catalog, views = new Map());
+  coreCost = tftFlexCoreCost(coreCost);
+  if (views.has(coreCost)) return views.get(coreCost);
+  const units = catalog.units.map(unit => {
+    const stars = tftFlexStars(tftFlexCopyCount(unit.cost, coreCost));
+    const starApis = unit.traitApis.filter(api => catalog.traitsByApi.get(api).stars);
+    if (stars === 1 || !starApis.length) return unit;
+    const traitContributions = { ...unit.traitContributions };
+    for (const api of starApis) traitContributions[api] *= stars;
+    return { ...unit, stars, traitContributions,
+      contributions: unit.contributions.map(([index, count]) => [index, catalog.traits[index].stars ? count * stars : count]) };
+  });
+  const view = { ...catalog, units, unitsBySlug: new Map(units.map(unit => [unit.slug, unit])), starBase: catalog, starView: coreCost };
+  views.set(coreCost, view);
+  return view;
 }
 
 function tftFlexCoreCost(value) {
@@ -1040,6 +1235,12 @@ function tftFlexCopyCount(unitCost, coreCost = 4) {
 function tftFlexOptions(catalog, options = {}) {
   const cost = tftFlexCoreCost(options.cost), maxFourCosts = tftFlexFourCostLimit(cost);
   const explicitCores = options.cores !== undefined;
+  // Quest-locked champions are out of the shop until marked unlocked.
+  const unlocked = [...new Set(options.unlocked || [])].filter(slug => catalog.unitsBySlug.get(slug)?.locked).sort();
+  const available = tftFlexAvailability({ unlocked });
+  const requireAvailable = unit => {
+    if (!available(unit)) throw new Error(`${unit.name} is locked. Mark it unlocked to use it.`);
+  };
   let selected;
   if (explicitCores) {
     if (!Array.isArray(options.cores)) throw new Error(`Choose at least two distinct ${cost}-cost core champions.`);
@@ -1049,6 +1250,7 @@ function tftFlexOptions(catalog, options = {}) {
       const unit = catalog.unitsBySlug.get(slug);
       if (!unit) throw new Error("A selected core is no longer in this set. Choose your core champions again.");
       if (unit.cost !== cost) throw new Error(`All core champions must cost ${cost}.`);
+      requireAvailable(unit);
     }
     selected = { cores };
   } else {
@@ -1056,6 +1258,7 @@ function tftFlexOptions(catalog, options = {}) {
     if (tank?.cost !== cost || !tank.frontline) throw new Error(`Choose a ${cost}-cost frontline anchor.`);
     if (carry?.cost !== cost || !carry.backline) throw new Error(`Choose a ${cost}-cost backline carry.`);
     if (tank.slug === carry.slug) throw new Error("Choose two distinct anchors.");
+    requireAvailable(tank); requireAvailable(carry);
     selected = { tank: tank.slug, carry: carry.slug };
   }
   const requestedMinCost = Math.max(1, Math.floor(Number(options.minCost) || 1));
@@ -1065,28 +1268,42 @@ function tftFlexOptions(catalog, options = {}) {
   for (const slug of locked) {
     const unit = catalog.unitsBySlug.get(slug);
     if (!unit) throw new Error("A kept unit is no longer in this set. Choose your units again.");
-    if (unit.cost < minCost) throw new Error(`Unlock ${unit.name} or lower the minimum unit cost.`);
-    if (unit.cost === 5 && options.allowFive !== true) throw new Error(`Enable 5-cost supports or unlock ${unit.name}.`);
+    if (unit.cost < minCost) throw new Error(`${tftFlexRelease(catalog)} ${unit.name} or lower the minimum unit cost.`);
+    if (unit.cost > 4 && options.allowFive !== true) throw new Error(`Enable ${tftFlexHighCostLabel(catalog)} supports or ${tftFlexRelease(catalog, false)} ${unit.name}.`);
+    requireAvailable(unit);
   }
   if (cost < 4 && locked.filter(slug => catalog.unitsBySlug.get(slug).cost === 4).length > maxFourCosts)
-    throw new Error(`${cost}-cost comps allow at most ${maxFourCosts} 4-cost units. Unlock a 4-cost unit.`);
+    throw new Error(`${cost}-cost comps allow at most ${maxFourCosts} 4-cost units. ${tftFlexRelease(catalog)} a 4-cost unit.`);
   return { ...options, cost, maxFourCosts, ...selected, locked, minCost,
     preference: options.preference === "vertical" ? "vertical" : "breadth",
-    minFrontline: Math.min(8, Math.max(1, Math.floor(Number(options.minFrontline) || 3))), allowFive: options.allowFive === true };
+    minFrontline: Math.min(8, Math.max(1, Math.floor(Number(options.minFrontline) || 3))), allowFive: options.allowFive === true,
+    ...(catalog.questLocks ? { unlocked } : {}) };
 }
 
+// Score only scored traits. Unscored (unique) traits a board reaches are
+// listed apart, for display and for cores that have no other trait.
 function tftFlexMeasure(catalog, counts, preference) {
-  const activeTraits = [];
+  const activeTraits = [], unscoredTraits = [];
   let extraTiers = 0;
   catalog.traits.forEach((trait, index) => {
     const reached = trait.levels.filter(level => level <= counts[index]);
     if (!reached.length) return;
+    const row = { ...trait, count: counts[index], breakpoint: reached[reached.length - 1], tiers: reached.length };
+    if (trait.scored === false) { unscoredTraits.push(row); return; }
     extraTiers += reached.length - 1;
-    activeTraits.push({ ...trait, count: counts[index], breakpoint: reached[reached.length - 1], tiers: reached.length });
+    activeTraits.push(row);
   });
   const activeCount = activeTraits.length;
   return { activeTraits, activeCount, extraTiers,
-    score: preference === "vertical" ? activeCount + 3 * extraTiers : 3 * activeCount + extraTiers };
+    score: preference === "vertical" ? activeCount + 3 * extraTiers : 3 * activeCount + extraTiers,
+    ...(catalog.unscored ? { unscoredTraits } : {}) };
+}
+
+// The reached traits that cover a core: every trait in a catalog that scores
+// them all; otherwise its scored traits, or its unique ones if it has no other.
+function tftFlexCoverage(measured, unit) {
+  const apis = unit.coverageTraits || unit.traitApis;
+  return [...measured.activeTraits, ...(measured.unscoredTraits || [])].filter(trait => apis.includes(trait.api));
 }
 
 function tftFlexCounts(catalog, units) {
@@ -1097,6 +1314,7 @@ function tftFlexCounts(catalog, units) {
 
 function tftFlexEvaluate(catalog, roster, options) {
   const settings = tftFlexOptions(catalog, options);
+  catalog = tftFlexStarView(catalog, settings.cost);
   const units = roster.map(unit => catalog.unitsBySlug.get(typeof unit === "string" ? unit : unit.slug));
   if (units.some(unit => !unit)) throw new Error("A board contains an unknown unit.");
   const counts = tftFlexCounts(catalog, units), measured = tftFlexMeasure(catalog, counts, settings.preference);
@@ -1104,11 +1322,11 @@ function tftFlexEvaluate(catalog, roster, options) {
   const slotsUsed = units.reduce((sum, unit) => sum + unit.slotCost, 0), frontlineCount = units.filter(unit => unit.frontline).length;
   const fourCostCount = units.filter(unit => unit.cost === 4).length;
   const cores = settings.cores || [settings.tank, settings.carry], coreSet = new Set(cores);
-  const coreCoverage = Object.fromEntries(cores.map(slug => [slug,
-    measured.activeTraits.filter(trait => catalog.unitsBySlug.get(slug).traitApis.includes(trait.api))]));
+  const coreCoverage = Object.fromEntries(cores.map(slug => [slug, tftFlexCoverage(measured, catalog.unitsBySlug.get(slug))]));
+  const available = tftFlexAvailability(settings);
   const valid = slugs.size === units.length && slotsUsed === 8 &&
     cores.every(slug => slugs.has(slug) && coreCoverage[slug].length > 0) && settings.locked.every(slug => slugs.has(slug)) &&
-    units.every(unit => unit.cost >= settings.minCost) &&
+    units.every(unit => unit.cost >= settings.minCost && available(unit)) &&
     (settings.allowFive || units.every(unit => unit.cost <= 4)) && fourCostCount <= settings.maxFourCosts && frontlineCount >= settings.minFrontline;
   const ordered = [...units].sort((a, b) => {
     const order = settings.cores
@@ -1145,12 +1363,13 @@ function tftFlexDiverse(boards, options, limit) {
 
 async function tftFlexSearch(catalog, requested = {}) {
   const options = tftFlexOptions(catalog, requested), cores = options.cores || [options.tank, options.carry];
-  const fixed = new Set([...cores, ...options.locked]);
+  catalog = tftFlexStarView(catalog, options.cost);
+  const fixed = new Set([...cores, ...options.locked]), available = tftFlexAvailability(options);
   const seed = [...fixed].map(slug => catalog.unitsBySlug.get(slug));
   const seedSlots = seed.reduce((sum, unit) => sum + unit.slotCost, 0);
-  if (seedSlots > 8) throw new Error("The core champions and kept units use more than 8 team slots. Remove a core or unlock a unit.");
+  if (seedSlots > 8) throw new Error(`The core champions and kept units use more than 8 team slots. Remove a core or ${tftFlexRelease(catalog, false)} a unit.`);
   const seedFourCosts = seed.filter(unit => unit.cost === 4).length;
-  const pool = catalog.units.filter(unit => !fixed.has(unit.slug) && unit.cost >= options.minCost && (options.allowFive || unit.cost <= 4)
+  const pool = catalog.units.filter(unit => !fixed.has(unit.slug) && available(unit) && unit.cost >= options.minCost && (options.allowFive || unit.cost <= 4)
     && (unit.cost !== 4 || seedFourCosts < options.maxFourCosts));
   const beamWidth = Math.min(800, Math.max(1, Math.floor(requested.beamWidth || 360)));
   const maxExpansions = Math.min(300000, Math.max(1, Math.floor(requested.maxExpansions || 160000)));
@@ -1171,7 +1390,7 @@ async function tftFlexSearch(catalog, requested = {}) {
   const decorate = row => {
     const measured = tftFlexMeasure(catalog, row.counts, options.preference);
     row.score = measured.score; row.activeCount = measured.activeCount; row.extraTiers = measured.extraTiers;
-    row.covered = anchors.filter(anchor => measured.activeTraits.some(trait => anchor.traitApis.includes(trait.api))).length;
+    row.covered = anchors.filter(anchor => tftFlexCoverage(measured, anchor).length).length;
     row.id = row.units.map(unit => unit.slug).sort().join("|");
     return row;
   };
@@ -1195,7 +1414,7 @@ async function tftFlexSearch(catalog, requested = {}) {
   const possible = row => {
     const remaining = 8 - row.slotsUsed, next = row.last + 1;
     if (suffixSlots[next] < remaining || row.frontlineCount + Math.min(remaining, suffixFrontline[next]) < options.minFrontline) return false;
-    return anchors.every(anchor => anchor.traitApis.some(api => {
+    return anchors.every(anchor => (anchor.coverageTraits || anchor.traitApis).some(api => {
       const trait = catalog.traitsByApi.get(api);
       return trait.levels.length && row.counts[trait.index] + suffix[next][trait.index] >= trait.levels[0];
     }));
@@ -1239,6 +1458,7 @@ async function tftFlexSearch(catalog, requested = {}) {
 
 async function tftFlexBrowse(catalog, requested = {}) {
   const cost = tftFlexCoreCost(requested.cost), explicitCores = requested.cores !== undefined;
+  const available = tftFlexAvailability(requested);
   let pairs;
   if (explicitCores) {
     if (!Array.isArray(requested.cores)) throw new Error("Choose core champions as a list.");
@@ -1253,15 +1473,16 @@ async function tftFlexBrowse(catalog, requested = {}) {
       const unit = catalog.unitsBySlug.get(slug);
       if (!unit) throw new Error("A selected core is no longer in this set. Choose your core champions again.");
       if (unit.cost !== cost) throw new Error(`All core champions must cost ${cost}.`);
+      if (!available(unit)) throw new Error(`${unit.name} is locked. Mark it unlocked to use it.`);
     }
-    const pool = catalog.units.filter(unit => unit.cost === cost).sort((a, b) => a.slug.localeCompare(b.slug));
+    const pool = catalog.units.filter(unit => unit.cost === cost && available(unit)).sort((a, b) => a.slug.localeCompare(b.slug));
     pairs = cores.length ? pool.filter(unit => unit.slug !== cores[0])
       .map(unit => ({ cores: [cores[0], unit.slug].sort() }))
       : pool.flatMap((unit, index) => pool.slice(index + 1).map(other => ({ cores: [unit.slug, other.slug] })));
     if (!pairs.length) throw new Error(`This cost has fewer than two distinct ${cost}-cost core champions.`);
   } else {
     const choose = (key, role) => {
-      const pool = catalog.units.filter(unit => unit.cost === cost && unit[role]);
+      const pool = catalog.units.filter(unit => unit.cost === cost && unit[role] && available(unit));
       if (!requested[key] || requested[key] === "all") return pool;
       const selected = pool.filter(unit => unit.slug === requested[key]);
       if (!selected.length) throw new Error(key === "tank" ? `Choose a ${cost}-cost frontline anchor.` : `Choose a ${cost}-cost backline carry.`);
@@ -1342,13 +1563,14 @@ function tftFlexLobbyPool(catalog, profile, settings = {}) {
   const players = Math.min(7, Math.max(0, Math.floor(Number.isFinite(Number(settings.players)) ? Number(settings.players) : 7)));
   const development = Math.min(1, Math.max(0, Number.isFinite(Number(settings.development)) ? Number(settings.development) : 0.5));
   const overrides = settings.overrides || {}, meta = new Map(profile.units.map(unit => [unit.api, unit]));
+  const available = tftFlexAvailability(settings);
   return catalog.units.map(unit => {
-    const copiesPerPlayer = meta.get(unit.api)?.copiesPerPlayer, bag = catalog.shop.bagCopies[unit.cost - 1];
+    const copiesPerPlayer = meta.get(unit.api)?.copiesPerPlayer, bag = catalog.shop.bagCopies[tftFlexTier(unit) - 1];
     if (!Number.isFinite(copiesPerPlayer) || copiesPerPlayer < 0) throw new Error(`Missing typical-lobby statistics for ${unit.name}.`);
     const observed = Object.prototype.hasOwnProperty.call(overrides, unit.slug) ? Number(overrides[unit.slug]) : null;
     if (observed !== null && (!Number.isFinite(observed) || !Number.isInteger(observed))) throw new Error(`Enter whole scouted copies for ${unit.name}.`);
     const heldCopies = Math.min(bag, Math.max(0, observed === null ? Math.round(copiesPerPlayer * players * development) : observed));
-    return { api: unit.api, cost: unit.cost, heldCopies };
+    return { api: unit.api, cost: unit.cost, heldCopies, ...(unit.tier ? { tier: unit.tier } : {}), ...(available(unit) ? {} : { locked: true }) };
   });
 }
 
@@ -1371,11 +1593,12 @@ function tftFlexTraitChanges(before, after) {
 
 async function tftFlexSwaps(catalog, board, requested = {}) {
   const options = tftFlexOptions(catalog, requested);
+  catalog = tftFlexStarView(catalog, options.cost);
   if (!tftFlexEvaluate(catalog, board.units, options).valid) throw new Error("Choose a valid board before exploring swaps.");
   const fixed = new Set([...(options.cores || [options.tank, options.carry]), ...options.locked]);
   const supports = board.units.filter(unit => !fixed.has(unit.slug)).sort((a, b) => a.api.localeCompare(b.api));
-  const onBoard = new Set(board.units.map(unit => unit.slug));
-  const pool = catalog.units.filter(unit => !onBoard.has(unit.slug) && unit.cost >= options.minCost && (options.allowFive || unit.cost <= 4));
+  const onBoard = new Set(board.units.map(unit => unit.slug)), available = tftFlexAvailability(options);
+  const pool = catalog.units.filter(unit => !onBoard.has(unit.slug) && available(unit) && unit.cost >= options.minCost && (options.allowFive || unit.cost <= 4));
   const groups = units => [...units.map(unit => [unit]), ...units.flatMap((unit, index) => units.slice(index + 1).map(other => [unit, other]))];
   const additions = new Map();
   for (const group of groups(pool)) {
@@ -1437,7 +1660,7 @@ async function tftFlexSwaps(catalog, board, requested = {}) {
 // ---------------- trait flex: lobby interface ----------------
 function tftFlexSettings() {
   return { cost: tftFlexCoreCost(tflex.cost), cores: [...new Set(tflex.cores || [])].sort(), preference: tflex.preference, minCost: tflex.minCost, minFrontline: tflex.minFrontline,
-    allowFive: tflex.allowFive, locked: [...tflex.locked] };
+    allowFive: tflex.allowFive, locked: [...tflex.locked], ...(tflex.catalog?.questLocks ? { unlocked: [...(tflex.unlocked || [])].sort() } : {}) };
 }
 
 function cancelTftFlex() {
@@ -1451,10 +1674,12 @@ function cancelTftFlex() {
 const tftFlexGoldCache = new Map(), tftFlexGoldPending = new Map();
 let tftFlexGoldWorker = null, tftFlexGoldJob = 0;
 
+// Champions per shop tier. A tier holding a champion that costs more than
+// the tier (a 7-cost in tier 5) lists every price in it instead.
 function tftFlexGoldRequirements(board) {
-  const counts = [0, 0, 0, 0, 0];
-  for (const unit of board.units) ++counts[unit.cost - 1];
-  return counts;
+  const counts = [0, 0, 0, 0, 0], prices = [[], [], [], [], []];
+  for (const unit of board.units) { ++counts[tftFlexTier(unit) - 1]; prices[tftFlexTier(unit) - 1].push(unit.cost); }
+  return counts.map((count, index) => prices[index].some(price => price !== index + 1) ? prices[index].sort((a, b) => a - b) : count);
 }
 
 function cancelTftFlexGold() {
@@ -1534,8 +1759,9 @@ function renderTftFlexGoldCell(container, board) {
 
 function beginTftFlexGold(catalog, boards, request) {
   if (!catalog.shop) return;
+  const shop = tftFlexShop(catalog);
   const jobs = boards.map(board => {
-    const requirements = tftFlexGoldRequirements(board), coreCost = tftFlexGoldCoreCost(board), key = JSON.stringify([catalog.shop, requirements, coreCost]);
+    const requirements = tftFlexGoldRequirements(board), coreCost = tftFlexGoldCoreCost(board), key = JSON.stringify([shop, requirements, coreCost]);
     const update = () => {
       document.querySelectorAll(".tft-flex-gold").forEach(container => {
         if (container.dataset.board === board.id) renderTftFlexGold(container, board);
@@ -1547,7 +1773,7 @@ function beginTftFlexGold(catalog, boards, request) {
     };
     if (tftFlexGoldCache.has(key)) { board.gold = tftFlexGoldCache.get(key); delete board.goldError; update(); return; }
     delete board.goldError;
-    return tftFlexGoldRequest(catalog.shop, requirements, coreCost).then(gold => {
+    return tftFlexGoldRequest(shop, requirements, coreCost).then(gold => {
       if (request !== tflex.searchReq || catalog !== tflex.catalog) return;
       board.gold = gold; update();
     }).catch(error => {
@@ -1569,7 +1795,7 @@ function normalizeTftFlexLobby(catalog) {
   tflex.lobbyDevelopment = Math.round(100 * Math.min(1, Math.max(0, Number.isFinite(Number(tflex.lobbyDevelopment)) ? Number(tflex.lobbyDevelopment) : 0.5))) / 100;
   tflex.lobbyOverrides = Object.fromEntries(Object.entries(tflex.lobbyOverrides || {}).flatMap(([slug, value]) => {
     const unit = catalog.unitsBySlug.get(slug), number = Number(value);
-    return unit && Number.isFinite(number) ? [[slug, Math.min(catalog.shop?.bagCopies[unit.cost - 1] || 30, Math.max(0, Math.floor(number)))]] : [];
+    return unit && Number.isFinite(number) ? [[slug, Math.min(catalog.shop?.bagCopies[tftFlexTier(unit) - 1] || 30, Math.max(0, Math.floor(number)))]] : [];
   }));
   tflex.lobbySearch ||= "";
   return profile;
@@ -1589,10 +1815,12 @@ function renderTftFlexLobbyControls() {
   document.getElementById("tft-flex-lobby-development").disabled = !profile;
   const context = document.getElementById("tft-flex-lobby-context");
   if (!profile) context.textContent = `Typical lobby estimates are unavailable for patch ${catalog.patch}.` +
-    (catalog.lobbyStats?.error ? ` ${catalog.lobbyStats.error}` : " Matching statistics need to be published.");
+    (catalog.lobbyStats?.error ? ` ${catalog.lobbyStats.error}` : catalog.lobbyStats?.unavailable ? ` ${catalog.lobbyStats.unavailable}`
+      : " Matching statistics need to be published.");
   else {
     const updated = new Date(profile.updatedAt), label = Number.isFinite(updated.getTime()) ? updated.toLocaleDateString() : "unknown date";
-    const inferred = tftFlexLobbyPool(catalog, profile, { players: tflex.lobbyPlayers, development: tflex.lobbyDevelopment, overrides: tflex.lobbyOverrides });
+    const inferred = tftFlexLobbyPool(catalog, profile, { players: tflex.lobbyPlayers, development: tflex.lobbyDevelopment,
+      overrides: tflex.lobbyOverrides, unlocked: tflex.unlocked });
     const counts = inferred.reduce((sum, unit) => sum + unit.heldCopies, 0);
     context.replaceChildren(tftText("span", `${profile.rankLabel} · Patch ${profile.patch} · Source updated ${label}. ${counts} opponent copies assumed across the whole pool. `));
     const link = tftText("a", "tactics.tools unit statistics"); link.href = profile.sourceUrl; link.target = "_blank"; link.rel = "noopener noreferrer"; context.append(link);
@@ -1605,14 +1833,16 @@ function renderTftFlexLobbyScouts() {
   if (!catalog) return;
   const profile = tftFlexLobbyProfile(catalog, tflex.lobbyProfile), query = (tflex.lobbySearch || "").trim().toLowerCase();
   const inferred = profile ? new Map(tftFlexLobbyPool(catalog, profile, { players: tflex.lobbyPlayers, development: tflex.lobbyDevelopment }).map(unit => [unit.api, unit.heldCopies])) : new Map();
-  const units = catalog.units.filter(unit => !query || [unit.name, ...unit.traitApis.map(api => catalog.traitsByApi.get(api).name)].join(" ").toLowerCase().includes(query))
+  // Copies of a champion still locked for you never reach your shop, so only the rest can be scouted.
+  const available = tftFlexAvailability({ unlocked: tflex.unlocked });
+  const units = catalog.units.filter(unit => available(unit) && (!query || [unit.name, ...unit.traitApis.map(api => catalog.traitsByApi.get(api).name)].join(" ").toLowerCase().includes(query)))
     .sort((a, b) => a.cost - b.cost || a.name.localeCompare(b.name));
   document.getElementById("tft-flex-lobby-list").replaceChildren(...units.map(unit => {
     const row = document.createElement("div"); row.className = "tft-flex-lobby-unit";
     const label = document.createElement("label"); label.htmlFor = `tft-flex-scout-${unit.slug}`;
     label.append(tftText("span", `${unit.name} · ${unit.cost} cost`), tftText("small", profile ? `Estimate: ${inferred.get(unit.api)} copies held` : "Statistics unavailable"));
     const input = document.createElement("input"); input.type = "number"; input.id = label.htmlFor; input.min = "0";
-    input.max = String(catalog.shop?.bagCopies[unit.cost - 1] || 30); input.step = "1"; input.placeholder = "Auto";
+    input.max = String(catalog.shop?.bagCopies[tftFlexTier(unit) - 1] || 30); input.step = "1"; input.placeholder = "Auto";
     input.dataset.unit = unit.slug; input.disabled = !profile; input.setAttribute("aria-label", `Opponent copies of ${unit.name}`);
     input.value = Object.prototype.hasOwnProperty.call(tflex.lobbyOverrides || {}, unit.slug) ? String(tflex.lobbyOverrides[unit.slug]) : "";
     input.addEventListener("change", () => {
@@ -1721,14 +1951,15 @@ function beginTftFlexLobby(catalog, boards, request, { sort = true } = {}) {
   if (!catalog.shop || !profile) return Promise.resolve();
   const epoch = tflex.lobbyReq || 0;
   let pool;
-  try { pool = tftFlexLobbyPool(catalog, profile, { players: tflex.lobbyPlayers, development: tflex.lobbyDevelopment, overrides: tflex.lobbyOverrides }); }
+  try { pool = tftFlexLobbyPool(catalog, profile, { players: tflex.lobbyPlayers, development: tflex.lobbyDevelopment, overrides: tflex.lobbyOverrides, unlocked: tflex.unlocked }); }
   catch (error) { for (const board of boards) { board.lobbyError = error.message; updateTftFlexLobbyBoard(board); } return Promise.resolve(); }
   const current = () => request === tflex.searchReq && epoch === (tflex.lobbyReq || 0) && catalog === tflex.catalog;
+  const shop = tftFlexShop(catalog);
   const jobs = boards.map(board => {
     delete board.lobbyError;
     return Promise.resolve().then(() => {
       if (!current()) throw Object.assign(new Error("Lobby calculation cancelled"), { name: "AbortError" });
-      return tftFlexLobbyRequest(catalog.shop, pool, tftFlexLobbyTargets(board));
+      return tftFlexLobbyRequest(shop, pool, tftFlexLobbyTargets(board));
     }).then(gold => {
       if (!current()) return;
       board.lobbyGold = gold; updateTftFlexLobbyBoard(board);
@@ -1754,15 +1985,19 @@ function renderTftFlexLocks() {
   const query = tflex.lockSearch.trim().toLowerCase(), locked = new Set(tflex.locked);
   const maxFourCosts = tftFlexFourCostLimit(tftFlexCoreCost(tflex.cost));
   const lockedFourCosts = tflex.locked.filter(slug => catalog.unitsBySlug.get(slug)?.cost === 4).length;
+  // "Locked" meant kept before Set 19 locked champions behind quests.
+  const keptWord = catalog.questLocks ? "kept" : "locked";
   document.getElementById("tft-flex-lock-summary").textContent = tflex.locked.length
-    ? `Keep units you already own (${tflex.locked.length} locked)` : "Keep units you already own (optional)";
-  const units = catalog.units.filter(unit => !(tflex.cores || []).includes(unit.slug) &&
+    ? `Keep units you already own (${tflex.locked.length} ${keptWord})` : "Keep units you already own (optional)";
+  // You can only own a champion your shop can offer.
+  const available = tftFlexAvailability({ unlocked: tflex.unlocked });
+  const units = catalog.units.filter(unit => !(tflex.cores || []).includes(unit.slug) && available(unit) &&
     (!query || [unit.name, ...unit.traitApis.map(api => catalog.traitsByApi.get(api).name)].join(" ").toLowerCase().includes(query)))
     .sort((a, b) => a.cost - b.cost || a.name.localeCompare(b.name));
   document.getElementById("tft-flex-lock-list").replaceChildren(...units.map(unit => {
     const label = document.createElement("label"); label.className = "tft-flex-lock"; label.dataset.cost = unit.cost;
     const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.checked = locked.has(unit.slug);
-    const excluded = unit.cost < tflex.minCost || unit.cost === 5 && !tflex.allowFive ||
+    const excluded = unit.cost < tflex.minCost || unit.cost > 4 && !tflex.allowFive ||
       unit.cost === 4 && lockedFourCosts >= maxFourCosts;
     checkbox.disabled = excluded && !checkbox.checked;
     if (unit.cost < tflex.minCost) checkbox.title = `Excluded by the ${tflex.minCost}+ minimum unit cost.`;
@@ -1770,7 +2005,7 @@ function renderTftFlexLocks() {
     checkbox.setAttribute("aria-label", `Keep ${unit.name}`);
     checkbox.addEventListener("change", () => {
       tflex.locked = checkbox.checked ? [...new Set([...tflex.locked, unit.slug])].sort() : tflex.locked.filter(slug => slug !== unit.slug);
-      checkbox.disabled = (unit.cost < tflex.minCost || unit.cost === 5 && !tflex.allowFive) && !checkbox.checked;
+      checkbox.disabled = (unit.cost < tflex.minCost || unit.cost > 4 && !tflex.allowFive) && !checkbox.checked;
       const fourCostCount = tflex.locked.filter(slug => catalog.unitsBySlug.get(slug)?.cost === 4).length;
       for (const label of document.getElementById("tft-flex-lock-list").children) {
         if (Number(label.dataset.cost) !== 4) continue;
@@ -1779,13 +2014,53 @@ function renderTftFlexLocks() {
         input.title = fourCostCount >= maxFourCosts ? `This comp allows at most ${maxFourCosts} 4-cost units.` : "";
       }
       document.getElementById("tft-flex-lock-summary").textContent = tflex.locked.length
-        ? `Keep units you already own (${tflex.locked.length} locked)` : "Keep units you already own (optional)";
+        ? `Keep units you already own (${tflex.locked.length} ${keptWord})` : "Keep units you already own (optional)";
       renderTftFlexPicker();
       runTftFlexSearch({ navigate: true });
     });
-    label.append(checkbox, tftIcon(unit.icon, unit.name), tftText("span", `${unit.name} · ${unit.cost} cost${unit.slotCost > 1 ? " · 2 slots" : ""}`));
+    label.append(checkbox, tftIcon(unit.icon, unit.name), tftText("span", `${unit.name} · ${unit.cost} cost${unit.slotCost > 1 ? ` · ${unit.slotCost} slots` : ""}`));
     return label;
   }));
+}
+
+function tftFlexUnlockText(unit) {
+  const level = Number.isInteger(unit.unlock?.levelRequired) ? `Level ${unit.unlock.levelRequired}+: ` : "";
+  const text = (unit.unlock?.conditions || "not stated").trim();
+  return `${level}${text}${/[.!?]$/.test(text) ? "" : "."}`;
+}
+
+// Champions locked behind in-game quests stay out of the shop and the search
+// until marked here. Hidden for a catalog without locked champions.
+function renderTftFlexUnlocks() {
+  const catalog = tflex.catalog, panel = document.getElementById("tft-flex-unlocks");
+  if (!catalog || !panel) return;
+  const lockable = catalog.units.filter(unit => unit.locked);
+  panel.hidden = !lockable.length;
+  if (!lockable.length) return;
+  const unlocked = new Set(tflex.unlocked), query = (tflex.unlockSearch || "").trim().toLowerCase();
+  document.getElementById("tft-flex-unlock-summary").textContent = unlocked.size
+    ? `Unlocked champions (${unlocked.size} of ${lockable.length} marked)` : `Unlocked champions (none of ${lockable.length} marked)`;
+  document.getElementById("tft-flex-unlock-note").textContent = `Set ${catalog.set} locks ${lockable.length} champions behind in-game quests. ` +
+    "A locked champion never appears in your shop, so the search, kept units and gold estimates leave it out until you mark it unlocked. " +
+    "A marked champion joins its shop tier like any other.";
+  const units = lockable.filter(unit => !query || [unit.name, ...unit.traitApis.map(api => catalog.traitsByApi.get(api).name), unit.unlock?.conditions || ""]
+    .join(" ").toLowerCase().includes(query)).sort((a, b) => a.cost - b.cost || a.name.localeCompare(b.name) || a.slug.localeCompare(b.slug));
+  document.getElementById("tft-flex-unlock-list").replaceChildren(...units.map(unit => {
+    const label = document.createElement("label"); label.className = "tft-flex-lock"; label.dataset.cost = unit.cost;
+    const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.checked = unlocked.has(unit.slug);
+    checkbox.dataset.unit = unit.slug;
+    checkbox.setAttribute("aria-label", `${unit.name} is unlocked`);
+    checkbox.addEventListener("change", () => {
+      tflex.unlocked = checkbox.checked ? [...new Set([...tflex.unlocked, unit.slug])].sort() : tflex.unlocked.filter(slug => slug !== unit.slug);
+      renderTftFlexControls();
+      runTftFlexSearch({ navigate: true });
+    });
+    const traits = unit.traitApis.map(api => catalog.traitsByApi.get(api).name).join(", ");
+    label.append(checkbox, tftIcon(unit.icon, unit.name),
+      tftText("span", `${unit.name} · ${unit.cost} cost · ${traits}. Quest: ${tftFlexUnlockText(unit)}`));
+    return label;
+  }));
+  if (!units.length) document.getElementById("tft-flex-unlock-list").append(tftText("p", "No locked champions match this search.", "hint"));
 }
 
 function renderTftFlexPicker() {
@@ -1805,13 +2080,17 @@ function renderTftFlexPicker() {
   const units = catalog.units.filter(unit => unit.cost === tflex.cost && (!query ||
     [unit.name, ...unit.traitApis.map(api => catalog.traitsByApi.get(api).name)].some(name => name.toLocaleLowerCase().includes(query))))
     .sort((a, b) => a.name.localeCompare(b.name));
+  const available = tftFlexAvailability({ unlocked: tflex.unlocked });
   grid.replaceChildren(...units.map(unit => {
     const button = tftText("button", "", "tft-unit" + (selected.has(unit.slug) ? " active" : ""));
     button.type = "button"; button.dataset.key = unit.slug; button.dataset.cost = unit.cost;
     button.setAttribute("aria-pressed", String(selected.has(unit.slug)));
-    button.setAttribute("aria-label", `${unit.name}, ${unit.cost} cost, ${unit.role}. Traits: ${unit.traitApis.map(api => catalog.traitsByApi.get(api).name).join(", ")}. ${selected.has(unit.slug) ? "Selected core." : "Select as a core."}`);
-    button.disabled = !selected.has(unit.slug) && !fixed.has(unit.slug) && slotsUsed + unit.slotCost > 8;
-    if (button.disabled) button.title = "Unlock a kept unit or remove a core to make room.";
+    const questLocked = !available(unit);
+    button.setAttribute("aria-label", `${unit.name}, ${unit.cost} cost, ${unit.role}. Traits: ${unit.traitApis.map(api => catalog.traitsByApi.get(api).name).join(", ")}. ` +
+      (questLocked ? "Locked; mark it unlocked to choose it." : selected.has(unit.slug) ? "Selected core." : "Select as a core."));
+    button.disabled = questLocked || !selected.has(unit.slug) && !fixed.has(unit.slug) && slotsUsed + unit.slotCost > 8;
+    if (questLocked) { button.title = `Locked. Quest: ${tftFlexUnlockText(unit)} Mark it under Unlocked champions to choose it.`; button.dataset.locked = "true"; }
+    else if (button.disabled) button.title = `${tftFlexRelease(catalog)} a kept unit or remove a core to make room.`;
     const text = tftText("span", "", "tft-unit-text"), traits = tftText("span", "", "tft-unit-traits");
     traits.setAttribute("aria-hidden", "true");
     traits.append(...unit.traitApis.map(api => { const trait = catalog.traitsByApi.get(api); return tftIcon(trait.icon, trait.name, true); }));
@@ -1840,17 +2119,23 @@ function renderTftFlexControls() {
   tflex.cost = tftFlexCoreCost(tflex.cost);
   const costSelect = document.getElementById("tft-flex-cost");
   costSelect.value = String(tflex.cost); costSelect.disabled = false;
-  tflex.cores = [...new Set(tflex.cores || [])].filter(slug => catalog.unitsBySlug.get(slug)?.cost === tflex.cost).sort();
+  // Only champions marked unlocked stay unlocked; a re-locked one leaves the cores and kept units.
+  tflex.unlocked = [...new Set(tflex.unlocked || [])].filter(slug => catalog.unitsBySlug.get(slug)?.locked).sort();
+  const available = tftFlexAvailability({ unlocked: tflex.unlocked });
+  tflex.cores = [...new Set(tflex.cores || [])].filter(slug => catalog.unitsBySlug.get(slug)?.cost === tflex.cost &&
+    available(catalog.unitsBySlug.get(slug))).sort();
   document.getElementById("tft-flex-search").value = tflex.coreSearch || "";
   tflex.preference = tflex.preference === "vertical" ? "vertical" : "breadth";
   tflex.minCost = Math.min(tflex.cost, 3, Math.max(1, Math.floor(Number(tflex.minCost) || 1)));
   tflex.minFrontline = Math.min(8, Math.max(1, Math.floor(Number(tflex.minFrontline) || 3)));
-  tflex.locked = [...new Set(tflex.locked)].filter(slug => catalog.unitsBySlug.has(slug) && !tflex.cores.includes(slug)).sort();
+  tflex.locked = [...new Set(tflex.locked)].filter(slug => catalog.unitsBySlug.has(slug) && !tflex.cores.includes(slug) &&
+    available(catalog.unitsBySlug.get(slug))).sort();
   document.getElementById("tft-flex-frontline").value = String(tflex.minFrontline);
   const minimumSelect = document.getElementById("tft-flex-min-cost");
   minimumSelect.value = String(tflex.minCost);
   for (const option of minimumSelect.children) option.disabled = Number(option.value) > tflex.cost;
   document.getElementById("tft-flex-five").checked = tflex.allowFive;
+  document.getElementById("tft-flex-five-label").textContent = ` Allow ${tftFlexHighCostLabel(catalog)} supports`;
   tflex.sort = TFT_FLEX_SORTS.includes(tflex.sort) ? tflex.sort : "score";
   tflex.order = tflex.order === "asc" ? "asc" : "desc";
   document.getElementById("tft-flex-sort").value = tflex.sort;
@@ -1861,32 +2146,63 @@ function renderTftFlexControls() {
     : "Score = 3 × active traits + extra reached tiers.";
   document.getElementById("tft-flex-context").textContent = `Browse all ${tflex.cost}-cost core pairs, pick one champion to see every partner, or select several to keep them all. Any roles can be selected. ` +
     (tflex.cost < 4 ? `At most ${tftFlexFourCostLimit(tflex.cost)} 4-cost units on the whole board, including kept units and swaps. ` : "") +
-    `Units use ${tflex.minCost}–${tflex.allowFive ? 5 : 4} costs. ` +
-    "Frontline count includes tanks and fighters with range 2 or less; supports can fill this requirement.";
+    `Units use ${tftFlexCostRange(catalog, tflex.minCost, tflex.allowFive)} costs. ` +
+    "Frontline count includes tanks and fighters with range 2 or less; supports can fill this requirement." +
+    (catalog.questLocks ? ` Locked champions are left out until marked unlocked (${tflex.unlocked.length} marked).` : "");
   document.getElementById("tft-flex-gold-target-note").hidden = tflex.cost === 4;
   document.getElementById("tft-flex-gold-target-note").textContent = tflex.cost < 4
     ? `Gold targets: every ${tflex.cost}-cost unit needs 9 copies for 3★; every other unit needs 1 copy for 1★.`
     : "Gold targets: every 4-cost unit needs 3 copies for 2★; every other unit needs 1 copy for 1★.";
   document.getElementById("tft-set-label").textContent = `Set ${catalog.set} · Patch ${catalog.patch}`;
-  const shop = catalog.shop;
+  const shop = tftFlexShop(catalog);
   const tableWrap = document.getElementById("tft-flex-shop-table"), sources = document.getElementById("tft-flex-shop-sources");
   tableWrap.replaceChildren(); sources.replaceChildren();
   if (shop) {
+    // A tier lists every cost that rolls in it (Set 19's tier 5 holds 5- and 7-costs),
+    // and a set with locked champions shows how many of each tier are still locked.
+    const tierCosts = [1, 2, 3, 4, 5].map(tier => [...new Set(catalog.units.filter(unit => tftFlexTier(unit) === tier).map(unit => unit.cost))].sort((a, b) => a - b));
+    const stillLocked = Array.isArray(shop.lockedCounts)
+      ? shop.lockedCounts.map((count, index) => count - (shop.championCounts[index] - catalog.shop.championCounts[index])) : null;
     const table = document.createElement("table"), header = document.createElement("tr"), body = document.createElement("tbody");
-    header.append(...["Cost", "Level 8 odds", "Champions", "Copies per champion", "Copies required"].map(label => tftText("th", label)));
+    header.append(...["Cost", "Level 8 odds", "Champions", ...(stillLocked ? ["Still locked"] : []), "Copies per champion", "Copies required"].map(label => tftText("th", label)));
     const head = document.createElement("thead"); head.append(header); table.append(head);
     for (let index = 0; index < 5; ++index) {
       const row = document.createElement("tr");
       const copies = tftFlexCopyCount(index + 1, tflex.cost);
-      row.append(...[index + 1, `${Math.round(100 * shop.costOdds[index])}%`, shop.championCounts[index], shop.bagCopies[index], `${copies} (${copies === 9 ? 3 : copies === 3 ? 2 : 1}★)`].map(value => tftText("td", String(value)))); body.append(row);
+      const cost = tierCosts[index].length > 1 ? tierCosts[index].join(" and ") : index + 1;
+      row.append(...[cost, `${Math.round(100 * shop.costOdds[index])}%`, shop.championCounts[index], ...(stillLocked ? [stillLocked[index]] : []),
+        shop.bagCopies[index], `${copies} (${copies === 9 ? 3 : copies === 3 ? 2 : 1}★)`].map(value => tftText("td", String(value)))); body.append(row);
     }
     table.append(body); tableWrap.append(table);
+    // Set 18's Wisp hid the rightmost champion every other shop; a set
+    // without it shows every slot in every shop.
+    const wisp = Array.isArray(shop.visibleSlots) && shop.visibleSlots.includes(4) && shop.visibleSlots.includes(5);
+    document.getElementById("tft-flex-refresh-note").textContent = `Every refresh costs ${shop.refreshCost ?? 2} gold. ` +
+      `No free shops, leveling costs, income, ${wisp ? "Wisp purchases, " : ""}or augments are included. Shop-changing traits are assumed inactive during the rolldown.`;
+    document.getElementById("tft-flex-phase-note").textContent = (wisp
+      ? `Set ${catalog.set} alternates shops with 4 and 5 visible champions because a Wisp hides the rightmost champion every other shop. The estimate averages both possible starting phases. `
+      : `Every shop shows ${Math.max(...(shop.visibleSlots || [5]))} champions. `) +
+      "Gold is an expectation for the named roster; accepting substitutes can reduce the cost.";
     sources.append(tftText("span", "Shop inputs: "));
     for (const [index, source] of (shop.sources || []).entries()) {
       if (index) sources.append(tftText("span", " · "));
       const link = tftText("a", source.name); link.href = source.url; link.target = "_blank"; link.rel = "noopener noreferrer"; sources.append(link);
     }
   }
+  const limits = document.getElementById("tft-flex-limits");
+  limits.hidden = !catalog.limitations.length;
+  document.getElementById("tft-flex-limits-summary").textContent = `What this planner does not model in Set ${catalog.set}`;
+  document.getElementById("tft-flex-limitations").replaceChildren(...catalog.limitations.map(text => tftText("li", text)));
+  const stars = catalog.traits.filter(trait => trait.stars).map(trait => trait.name);
+  document.getElementById("tft-flex-score-note").textContent = (catalog.unscored
+    ? "Every reached trait counts except unique traits, which belong to one champion and are active whenever it is fielded. "
+    : "Every reached trait counts, including solo traits that activate with one unit. ") +
+    (stars.length ? `${stars.join(" and ")} count${stars.length === 1 ? "s" : ""} the star levels of fielded members, from each champion's star target. ` : "") +
+    "The first reached breakpoint activates a trait; each higher reached breakpoint adds one extra tier. Unfinished breakpoints add no score.";
+  document.getElementById("tft-flex-coverage-note").textContent = "Every board fills exactly 8 team slots with distinct units, keeps all selected cores and kept units, activates at least one trait for each core, and meets your frontline minimum. " +
+    (catalog.unscored ? "A core counts as covered by a shared trait it reaches; a core whose only traits are unique is covered by them. "
+      : "Solo traits count toward core coverage. ") + "A unit that occupies two team slots is counted accordingly.";
+  renderTftFlexUnlocks();
   renderTftFlexPicker();
   renderTftFlexLocks();
   renderTftFlexLobbyControls();
@@ -1904,17 +2220,26 @@ function tftFlexUnitTooltip(unit, board) {
   const catalog = tflex.catalog;
   const assignment = board ? tftFlexCoreSlugs(board).includes(unit.slug) ? "Core unit" : "Support" : "Core champion choice";
   const copies = tftFlexCopyCount(unit.cost, board ? tftFlexGoldCoreCost(board) : tflex.cost);
-  const contents = [tftTooltipHead(unit.icon, unit.name, `${unit.cost} cost · ${assignment} · ${unit.slotCost} team slot${unit.slotCost === 1 ? "" : "s"}`),
+  const tierNote = tftFlexTier(unit) !== unit.cost ? ` · rolls in the ${tftFlexTier(unit)}-cost shop tier` : "";
+  const contents = [tftTooltipHead(unit.icon, unit.name, `${unit.cost} cost${tierNote} · ${assignment} · ${unit.slotCost} team slot${unit.slotCost === 1 ? "" : "s"}`),
     tftText("p", `Gold target: ${copies} cop${copies === 1 ? "y" : "ies"} for ${copies === 9 ? 3 : copies === 3 ? 2 : 1}★.`, "sub"),
     tftText("p", `${unit.role}${Number.isFinite(unit.range) ? ` · Range ${unit.range}` : ""}${unit.frontline ? " · Frontline" : ""}`, "sub")];
+  if (unit.locked) contents.push(tftText("p", `${(tflex.unlocked || []).includes(unit.slug) ? "Marked unlocked" : "Locked"}. Quest: ${tftFlexUnlockText(unit)}`, "sub"));
   const counts = board ? tftFlexCounts(catalog, board.units) : null;
   for (const api of unit.traitApis) {
     const trait = catalog.traitsByApi.get(api), active = board?.activeTraits.find(row => row.api === api);
-    if (!board) { contents.push(tftText("p", `${trait.name}: breakpoints ${trait.levels.join(" / ") || "none"}.`)); continue; }
-    contents.push(tftText("p", `${trait.name}: ${counts[trait.index]} contribution${counts[trait.index] === 1 ? "" : "s"}. ` +
+    const counted = trait.stars ? "star level" : "contribution";
+    const quest = trait.questLevels ? ` Prismatic ${trait.questLevels.join(" / ")} needs its Prismatic Quest and is not counted.` : "";
+    if (trait.scored === false) {
+      contents.push(tftText("p", `${trait.name}: unique trait, active whenever ${unit.name} is fielded; it adds no trait score.`)); continue;
+    }
+    if (!board) {
+      contents.push(tftText("p", `${trait.name}: breakpoints ${trait.levels.join(" / ") || "none"}${trait.stars ? " (star levels)" : ""}.${quest}`)); continue;
+    }
+    contents.push(tftText("p", `${trait.name}: ${counts[trait.index]} ${counted}${counts[trait.index] === 1 ? "" : "s"}. ` +
       (active ? `Reached ${active.breakpoint}; breakpoints ${trait.levels.join(" / ")}.${trait.levels[0] === 1 ? " Solo activation counts toward traits, score and core coverage." : ""}`
         : trait.levels.length ? `Breakpoints ${trait.levels.join(" / ")}; none reached.`
-          : "No activation breakpoints are defined.")));
+          : "No activation breakpoints are defined.") + quest));
   }
   return contents;
 }
@@ -1941,7 +2266,8 @@ function tftFlexSwapDetails(board) {
     try {
       const result = await tftFlexSwaps(catalog, board, { ...options, cancelled: () => request !== tflex.searchReq || tstate.mode !== "traits" });
       if (result.cancelled || request !== tflex.searchReq) return;
-      body.replaceChildren(tftText("p", `Each swap keeps all ${options.cores.length} cores and your locked units, fills 8 team slots, activates a trait for each core (solo traits count), uses only ${options.minCost}+ cost units, and retains at least ${options.minFrontline} frontline unit${options.minFrontline === 1 ? "" : "s"}.` +
+      body.replaceChildren(tftText("p", `Each swap keeps all ${options.cores.length} cores and your ${catalog.questLocks ? "kept" : "locked"} units, fills 8 team slots, ` +
+        `activates a trait for each core (${catalog.unscored ? "unique traits count only for a core with no other trait" : "solo traits count"}), uses only ${options.minCost}+ cost units, and retains at least ${options.minFrontline} frontline unit${options.minFrontline === 1 ? "" : "s"}.` +
         (options.cost < 4 ? ` The whole board keeps at most ${tftFlexFourCostLimit(options.cost)} 4-cost units.` : ""), "hint"));
       if (!result.swaps.length) { body.append(tftText("p", "No nearby one-unit or two-unit swaps meet these settings. Try fewer locks or a lower frontline minimum.", "hint")); return; }
       const wrap = document.createElement("div"); wrap.className = "tablewrap"; wrap.tabIndex = 0;
@@ -1959,8 +2285,9 @@ function tftFlexSwapDetails(board) {
         row.append(removed, added, tftText("td", changes), tftText("td", `${delta} (${board.score} → ${swap.board.score})`));
         if (catalog.shop) {
           const goldCell = tftText("td", "Calculating…"); row.append(goldCell);
-          Promise.all([tftFlexGoldRequest(catalog.shop, tftFlexGoldRequirements(board), tftFlexGoldCoreCost(board)),
-            tftFlexGoldRequest(catalog.shop, tftFlexGoldRequirements(swap.board), tftFlexGoldCoreCost(swap.board))]).then(([before, after]) => {
+          const shop = tftFlexShop(catalog);
+          Promise.all([tftFlexGoldRequest(shop, tftFlexGoldRequirements(board), tftFlexGoldCoreCost(board)),
+            tftFlexGoldRequest(shop, tftFlexGoldRequirements(swap.board), tftFlexGoldCoreCost(swap.board))]).then(([before, after]) => {
               if (request !== tflex.searchReq || catalog !== tflex.catalog) return;
               goldCell.title = tftFlexGoldDescription({ gold: after });
               if (!Number.isFinite(after.totalGold)) { goldCell.textContent = "Not enough copies"; return; }
@@ -2022,7 +2349,13 @@ function tftFlexBoardCard(board, rank) {
   for (const trait of [...board.activeTraits].sort((a, b) => b.breakpoint - a.breakpoint || a.name.localeCompare(b.name))) {
     const chip = tftText("span", "", "tft-comp-trait");
     chip.append(tftIcon(trait.icon, trait.name, true), tftText("span", `${trait.breakpoint} ${trait.name}`));
-    chip.title = `${trait.count} contributions; breakpoints ${trait.levels.join(" / ")}${trait.levels[0] === 1 ? "; solo activation counts" : ""}`; traits.append(chip);
+    chip.title = `${trait.count} ${trait.stars ? "star levels" : "contributions"}; breakpoints ${trait.levels.join(" / ")}${trait.levels[0] === 1 ? "; solo activation counts" : ""}`; traits.append(chip);
+  }
+  for (const trait of [...(board.unscoredTraits || [])].sort((a, b) => a.name.localeCompare(b.name))) {
+    const chip = tftText("span", "", "tft-comp-trait");
+    chip.dataset.unscored = "true";
+    chip.append(tftIcon(trait.icon, trait.name, true), tftText("span", `${trait.name} (unique)`));
+    chip.title = "Unique trait: active whenever its champion is fielded; it adds no trait score."; traits.append(chip);
   }
   card.append(traits, tftFlexSwapDetails(board));
   return card;
@@ -2217,6 +2550,8 @@ function restoreTftFlexHash(hash) {
   tflex.minFrontline = Math.min(8, Math.max(1, Math.floor(Number(hash.ffront) || 3)));
   tflex.allowFive = hash.ffive === "1";
   tflex.locked = [...new Set((hash.fkeep || "").split(",").filter(Boolean))].sort();
+  // Unlocks last for the session unless a link names them (funl).
+  if (hash.funl !== undefined) tflex.unlocked = [...new Set(hash.funl.split(",").filter(Boolean))].sort();
   tflex.page = Math.max(1, Math.floor(Number(hash.fpage) || 1));
 }
 
@@ -2241,6 +2576,9 @@ document.getElementById("tft-flex-five").addEventListener("change", event => {
 });
 document.getElementById("tft-flex-lock-search").addEventListener("input", event => {
   tflex.lockSearch = event.target.value; renderTftFlexLocks();
+});
+document.getElementById("tft-flex-unlock-search").addEventListener("input", event => {
+  tflex.unlockSearch = event.target.value; renderTftFlexUnlocks();
 });
 document.getElementById("tft-flex-lobby-profile").addEventListener("change", event => {
   tflex.lobbyProfile = event.target.value; recalculateTftFlexLobby();
@@ -2289,7 +2627,7 @@ function tftEarlyBoardValid(board, variant, reference) {
       !units.some(unit => unit.slug === board.mainCarry) || !units.some(unit => unit.slug === board.mainTank) ||
       board.threeCostCount !== units.filter(unit => unit.cost === 3).length ||
       board.purchaseGold !== units.reduce((sum, unit) => sum + unit.cost, 0) ||
-      !Array.isArray(board.traits) || board.activeTraitCount !== board.traits.filter(trait => trait.active).length ||
+      !Array.isArray(board.traits) || board.activeTraitCount !== board.traits.filter(trait => trait.active && trait.scored !== false).length ||
       !metrics || !Array.isArray(matchups) || matchups.length !== reference.encounterCount ||
       !Number.isInteger(metrics.benchmarkCount) || metrics.benchmarkCount <= 0 || metrics.benchmarkCount !== matchups.length ||
       ![metrics.damageDps, metrics.frontlineTime].every(value => Number.isFinite(value) && value >= 0)) return false;
@@ -2371,12 +2709,16 @@ function tftEarlyTitle(board) {
   return board.mainCarry === board.mainTank ? name(board.mainCarry) : `${name(board.mainCarry)} + ${name(board.mainTank)}`;
 }
 
+// Set 19: a unique trait belongs to its champion and is active whenever it
+// is fielded; K/DA counts its members' star levels. Set 18 has neither.
+const tftEarlyTraitCount = trait => trait.countBy === "stars" ? `${trait.count} star level${trait.count === 1 ? "" : "s"}` : `${trait.count}`;
 function tftEarlyUnitTooltip(unit, board) {
   const assignment = unit.slug === board?.mainCarry ? "Main damage dealer" : unit.slug === board?.mainTank ? "Main frontliner" : "Support";
   const traits = (board?.traits || []).filter(trait => unit.traitApis?.includes(trait.api));
-  const content = [tftTooltipHead(unit.icon, unit.name, `${unit.star}★ · ${unit.cost} cost · ${unit.frontline ? "Frontline" : "Backline"}`),
+  const content = [tftTooltipHead(unit.icon, unit.name, `${unit.star}★ · ${unit.cost} cost${unit.slotCost > 1 ? ` · ${unit.slotCost} team slots` : ""} · ${unit.frontline ? "Frontline" : "Backline"}`),
     tftText("p", `${unit.role || unit.objective || ""}${board ? ` · ${assignment}${board.alphaHolder === unit.slug ? " · Alpha" : ""}` : ""}`)];
-  if (traits.length) content.push(tftText("p", traits.map(trait => `${trait.name}${trait.active ? ` (${trait.count}, active)` : ` (${trait.count})`}`).join(" · ")));
+  if (traits.length) content.push(tftText("p", traits.map(trait => trait.scored === false ? `${trait.name} (unique)`
+    : `${trait.name}${trait.active ? ` (${tftEarlyTraitCount(trait)}, active)` : ` (${tftEarlyTraitCount(trait)})`}`).join(" · ")));
   if (Number.isFinite(unit.dps)) content.push(tftText("p", `${tftEarlyNumber(unit.dps)} encounter DPS · ${tftEarlyNumber(unit.damage)} damage · ${tftEarlyTime(unit.aliveTime)} alive, averaged across reference fights.`));
   return content;
 }
@@ -2387,9 +2729,9 @@ function tftEarlyUnit(unit, board) {
   card.dataset.unit = unit.slug; card.dataset.cost = unit.cost; card.dataset.star = unit.star;
   card.dataset.assignment = unit.slug === board.mainCarry ? "mainCarry" : unit.slug === board.mainTank ? "mainTank" : "support";
   head.type = "button"; head.className = "tft-comp-unit-head";
-  head.setAttribute("aria-label", `${unit.name}, ${unit.star} stars: show early fight contribution`);
+  head.setAttribute("aria-label", `${unit.name}, ${unit.star} stars${unit.slotCost > 1 ? `, ${unit.slotCost} team slots` : ""}: show early fight contribution`);
   bindTftTooltip(head, () => tftEarlyUnitTooltip(unit, board), true);
-  name.append(tftText("span", unit.name, "tft-comp-unit-name"), tftText("span", `${unit.star}★ · ${unit.cost} cost`, "tft-comp-unit-star"));
+  name.append(tftText("span", unit.name, "tft-comp-unit-name"), tftText("span", `${unit.star}★ · ${unit.cost} cost${unit.slotCost > 1 ? ` · ${unit.slotCost} slots` : ""}`, "tft-comp-unit-star"));
   head.append(tftIcon(unit.icon, unit.name), name);
   const assignment = unit.slug === board.mainCarry ? "Main damage dealer" : unit.slug === board.mainTank ? "Main frontliner" : unit.frontline ? "Frontline support" : "Backline support";
   card.append(head, tftText("span", `${assignment}${board.alphaHolder === unit.slug ? " · Alpha" : ""}`, "tft-comp-assignment"));
@@ -2398,16 +2740,24 @@ function tftEarlyUnit(unit, board) {
 
 function tftEarlyTraits(traits) {
   const list = document.createElement("div"); list.className = "tft-comp-traits";
-  for (const trait of traits.filter(trait => trait.active)) {
+  // Unique traits after the shared ones: they come with their champion.
+  const active = traits.filter(trait => trait.active);
+  for (const trait of [...active.filter(trait => trait.scored !== false), ...active.filter(trait => trait.scored === false)]) {
     const chip = document.createElement("button"); chip.type = "button"; chip.className = "tft-comp-trait";
     chip.dataset.trait = trait.api; chip.dataset.modeled = String(trait.modeled);
     chip.dataset.coverage = trait.coverage || (trait.modeled ? "supported" : "unmodeled");
-    chip.append(tftIcon(trait.icon, trait.name, true), tftText("span", `${trait.count} ${trait.name}${trait.coverage === "partial" ? " · Partial" : ""}`));
+    const unique = trait.scored === false, stars = trait.countBy === "stars";
+    if (unique) chip.dataset.unscored = "true";
+    if (stars) chip.dataset.countBy = "stars";
+    chip.append(tftIcon(trait.icon, trait.name, true), tftText("span", `${unique ? `${trait.name} (unique)` : `${trait.count}${stars ? "★" : ""} ${trait.name}`}${trait.coverage === "partial" ? " · Partial" : ""}`));
     const coverage = { supported: "Modeled combat effects contribute to these fights.", partial: "Some combat effects are modeled; omitted effects can change the result.",
       structural: "Board slots or trait counts are modeled.", economy: "Economy effects do not contribute to combat.", unmodeled: "This trait is active, but its combat effect is not modeled." }[chip.dataset.coverage];
-    chip.setAttribute("aria-label", `${trait.name}: ${trait.count} units, breakpoint ${trait.breakpoint}. ${coverage || ""}`);
-    bindTftTooltip(chip, () => [tftTooltipHead(trait.icon, trait.name, `${trait.count} units · ${trait.breakpoint} breakpoint active`, true),
-      ...(trait.note ? [tftText("p", trait.note)] : []), ...(coverage ? [tftText("p", coverage, "sub")] : []),
+    const counted = unique ? "unique trait, active whenever its champion is fielded" : `${trait.count} ${stars ? "star levels" : "units"}, breakpoint ${trait.breakpoint}`;
+    chip.setAttribute("aria-label", `${trait.name}: ${counted}. ${coverage || ""}`);
+    const quest = trait.questLevels?.length ? [tftText("p", `${trait.questLevels.join(" / ")}${stars ? " star levels" : ""}: a Prismatic Quest tier that counting does not reach.`, "sub")] : [];
+    bindTftTooltip(chip, () => [tftTooltipHead(trait.icon, trait.name, unique ? "Unique trait · active whenever its champion is fielded"
+      : `${trait.count} ${stars ? "star levels" : "units"} · ${trait.breakpoint} breakpoint active`, true),
+      ...(trait.note ? [tftText("p", trait.note)] : []), ...(coverage ? [tftText("p", coverage, "sub")] : []), ...quest,
       ...(trait.coverageNotes || []).map(note => tftText("p", note, "sub"))], true);
     list.append(chip);
   }
@@ -2680,7 +3030,9 @@ function renderTftMeta() {
   document.getElementById("tft-set-label").textContent = `Set ${m.set} · Patch ${m.patch}`;
   document.getElementById("tft-set-label").title = m.verifiedAt
     ? `Patch-note checks passed ${new Date(m.verifiedAt).toLocaleString()}. ` +
-      "MetaTFT game definitions with Riot patch corrections; CommunityDragon supplies asset references and timings."
+      (m.sources?.communitydragon?.missing
+        ? "MetaTFT game definitions with Riot patch corrections; CommunityDragon has no export for this set."
+        : "MetaTFT game definitions with Riot patch corrections; CommunityDragon supplies asset references and timings.")
     : "";
   const counts = {};
   m.units.forEach(u => { counts[u.objective] = (counts[u.objective] || 0) + 1; });
@@ -2754,7 +3106,91 @@ async function loadTftStatus() {
   return tstate.status;
 }
 
+// One value of a data change record (tft/update.py data_changes): a unit's
+// star values, a trait's or item's [column, value] pairs, or a plain value.
+function tftChangeValue(value) {
+  if (value == null || Array.isArray(value) && !value.length) return "none";
+  if (Array.isArray(value)) return value.map(v => Array.isArray(v) ? v.map(tftChangeValue).join(":") : tftChangeValue(v)).join("/");
+  if (typeof value === "number") return String(+value.toFixed(4));
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+function tftDataChange(change) {
+  const parts = String(change?.field || "").split(".");
+  const variant = parts[0] === "variant" && parts.length > 2 ? `${parts[1]} ` : "";
+  const [kind, ...rest] = variant ? parts.slice(2) : parts;
+  const pinned = change?.pinned ? " (overridden by a hand correction)" : "";
+  if (kind === "calc" || change?.changed === true) return { text: `${variant}${rest.at(-1) || kind} formula changed${pinned}` };
+  const text = { ability: "ability text", text: "text", statLine: "stat line" }[kind];
+  if (text) return { text: `${variant}${text} changed${pinned}`,
+    title: `${variant}${text}: “${change.old ?? ""}” → “${change.new ?? ""}”` };
+  const label = variant + (["stats", "curve"].includes(kind) && rest.length ? rest.join(".") : [kind, ...rest].join("."));
+  return { text: `${label} ${tftChangeValue(change?.old)} → ${tftChangeValue(change?.new)}${pinned}` };
+}
+
+function tftDataChangeLines(record) {
+  const lines = [];
+  for (const [group, label] of [["units", "Champions"], ["traits", "Traits"], ["items", "Items"]]) {
+    const entry = record?.[group] || {};
+    const name = item => group === "units" ? tftUnitNameByApi(item.api, item.name || item.api) : item.name || item.api;
+    if (entry.added?.length) lines.push({ text: `${label} added: ${entry.added.map(name).join(", ")}` });
+    if (entry.removed?.length) lines.push({ text: `${label} removed: ${entry.removed.map(name).join(", ")}` });
+    for (const item of entry.changed || []) {
+      const changes = (item.changes || []).map(tftDataChange);
+      lines.push({ name: name(item), text: changes.map(c => c.text).join(" · "),
+        title: changes.map(c => c.title).filter(Boolean).join("\n") });
+    }
+  }
+  return lines;
+}
+
+// The data's standing (app.js tftStanding) beside the set label, with the
+// latest recorded lookup change. meta.json carries both in a static bake too;
+// before meta loads (Trait flex, Early comps) the heartbeat's `published`
+// stands in. An ordinary audited patch shows nothing extra.
+function renderTftStanding() {
+  const m = tstate.meta, standing = tftStanding(m || tstate.status?.refresh?.published);
+  const badge = document.getElementById("tft-standing");
+  badge.hidden = !standing;
+  badge.textContent = standing?.label || "";
+  badge.title = standing?.title || "";
+  badge.dataset.state = standing?.state || "";
+  const note = document.getElementById("tft-standing-note");
+  note.hidden = !standing;
+  if (!standing) return;
+  note.dataset.state = standing.state;
+  document.getElementById("tft-standing-detail").textContent = standing.detail +
+    (standing.release ? ` Game data release ${standing.release}.` : "");
+  const record = Array.isArray(m?.dataChanges) ? m.dataChanges.at(-1) : null;
+  const lines = record?.count > 0 ? tftDataChangeLines(record) : [];
+  const details = document.getElementById("tft-data-changes");
+  details.hidden = !lines.length;
+  if (!lines.length) return;
+  // A record of an earlier build (the newest lookup changed nothing) says so.
+  const current = !record.to?.release || !m.release || record.to.release === m.release;
+  const head = !current ? "Latest recorded change, from an earlier build"
+    : standing.state === "pbe" ? "Changed since the previous PBE build"
+    : standing.state === "set-start" ? "Changed since the PBE data"
+    : record.from?.patch && record.from.patch !== record.to?.patch ? `Changed since patch ${record.from.patch}`
+    : "Changed since the previous data";
+  document.getElementById("tft-data-changes-summary").textContent =
+    `${head} (${record.count} ${record.count === 1 ? "change" : "changes"})`;
+  const fetched = typeof record.fetchedAt === "string" ? record.fetchedAt.slice(0, 10) : "";
+  document.getElementById("tft-data-changes-builds").textContent = [
+    record.from?.release && record.to?.release ? `Game data release ${record.from.release} → ${record.to.release}.` : "",
+    fetched ? `Fetched ${fetched}.` : ""].filter(Boolean).join(" ");
+  const shown = 40;
+  document.getElementById("tft-data-changes-list").replaceChildren(...lines.slice(0, shown).map(line => {
+    const li = document.createElement("li");
+    if (line.name) li.append(tftText("strong", line.name), ": ");
+    li.append(line.text);
+    if (line.title) li.title = line.title;
+    return li;
+  }), ...(lines.length > shown ? [tftText("li", `and ${lines.length - shown} more`, "sub")] : []));
+}
+
 function renderTftRefresh() {
+  renderTftStanding();
   const el = document.getElementById("tft-refresh");
   const refresh = tstate.status?.refresh;
   if (!refresh?.status && !tstate.statusUnavailable) { el.hidden = true; return; }
@@ -3040,7 +3476,8 @@ function renderTftCores() {
   content.hidden = false;
   const trait = { bare: "no traits", low: "first trait breakpoint", high: "max non-prismatic traits" }[sc.traits] || sc.traits;
   const threat = d.objective === "tank" && tstate.meta.tankThreats?.find(t => t.key === sc.threat);
-  const context = tftText("p", `${d.unitName} · ${sc.star}★ · ${sc.geometry === "clump" ? "clumped" : "spread"} · ${trait}${threat ? ` · ${threat.label}` : ""}`, "tft-core-context");
+  const unitName = tftUnitName(tstate.meta?.units.find(u => u.slug === d.unit)) || d.unitName;
+  const context = tftText("p", `${unitName} · ${sc.star}★ ·${sc.geometry === "clump" ? "clumped" : "spread"} · ${trait}${threat ? ` · ${threat.label}` : ""}`, "tft-core-context");
   const optimal = document.createElement("section");
   optimal.className = "tft-core-optimal";
   if (a.optimal) {
@@ -3301,10 +3738,11 @@ async function loadTftScenario({ preserve = false, navigate = false } = {}) {
   const formation = tstate.geo === "clump" ? "clumped" : "spread";
   const traitLabel = { bare: "no traits", low: "first trait breakpoint", high: "max non-prismatic traits" }[tstate.traits];
   const threat = unit.objective === "tank" && tstate.meta.tankThreats?.find(t => t.key === tstate.threat);
-  document.getElementById("tft-title").textContent = `${unit.name}: ${tstate.star}★ builds · ${formation} · ${traitLabel}${threat ? ` · ${threat.label}` : ""}`;
+  const name = tftUnitName(unit);
+  document.getElementById("tft-title").textContent = `${name}: ${tstate.star}★ builds · ${formation} · ${traitLabel}${threat ? ` · ${threat.label}` : ""}`;
   const desc = document.getElementById("tft-desc");
   const summary = document.getElementById("tft-result-summary");
-  summary.textContent = previous ? `Updating ${unit.name}'s builds…` : `Loading ${unit.name}'s builds…`;
+  summary.textContent = previous ? `Updating ${name}'s builds…` : `Loading ${name}'s builds…`;
   document.getElementById("tft-results").setAttribute("aria-busy", "true");
   let d;
   try {
@@ -3349,14 +3787,16 @@ async function loadTftScenario({ preserve = false, navigate = false } = {}) {
   const when = d.computedAt
     ? new Date(d.computedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })
     : null;
+  const traitInfo = new Map((tstate.meta.traits || []).map(t => [t.name, t]));
   const traits = sc.traitsActive.length
-    ? sc.traitsActive.map(t => `${t.trait} ${t.breakpoint}`).join(", ")
+    ? sc.traitsActive.map(t => `${t.trait} ${t.breakpoint}${tftCountsStars(traitInfo.get(t.trait)) ? "★" : ""}`).join(", ")
     : "none";
+  const kitTraits = tftUnitTraits(unit).filter(trait => tftKitTrait(unit, trait)).map(trait => trait.name);
   const objective = d.pressureByBuild
     ? "Pressure depends on the equipped form: AD builds receive attacks and casts; AP builds are protected."
     : (tstate.meta.objectives || {})[d.objective] || d.objective;
   desc.replaceChildren(
-    tftText("p", `${d.unitName} at ${sc.star}★${d.pressureByBuild ? " · role depends on equipped form" : ` · ${d.role}`}. ${objective}${objective.endsWith(".") ? "" : "."}`),
+    tftText("p", `${name} at ${sc.star}★${d.pressureByBuild ? " · role depends on equipped form" : ` · ${d.role}`}. ${objective}${objective.endsWith(".") ? "" : "."}`),
     ...(d.objective !== "tank" ? [tftText("p", tftTargetDebuffNote(sc.dummy?.targetDebuffs))] : []),
     ...(d.objective === "tank" ? [
       tftText("p", `${threat?.label || "Mixed"} enemy damage. ${tftTankDebuffNote(sc.dummy?.enemyDebuffs || tstate.meta.tankDebuffs)}`),
@@ -3364,6 +3804,7 @@ async function loadTftScenario({ preserve = false, navigate = false } = {}) {
       tftText("p", "Opening physical/magic EHP uses armor and MR after enemy sunder and shred, plus starting durability. It measures ability damage capacity and excludes heals, shields and attack-only protection. The Armor/MR column also shows reduced values. Effective healing and shields consumed are measured during the regular fight. Team utility is shown separately and does not change the survival ranking."),
     ] : []),
     tftText("p", `Trait bonuses applied: ${traits}.`),
+    ...(kitTraits.length ? [tftText("p", `Part of the kit, modeled by its driver in every fight: ${kitTraits.join(", ")}.`)] : []),
     ...(sc.traitsUnmodeled.length ? [tftText("p", `Traits not included: ${sc.traitsUnmodeled.join(", ")}.`)] : []),
     ...(sc.notes || []).map(note => tftText("p", note)),
     tftText("p", `${fmtInt(d.buildsEvaluated)} builds evaluated · Set ${d.set}, patch ${d.patch}` +
@@ -3471,15 +3912,19 @@ function tftColumns() {
   const ally = { th: "Allies", title: "Potential healing / shielding for allies. Their health and survival are not simulated; these totals do not affect the survival ranking.",
     td: r => cell((r.allyHeal || r.allyShield) ? `${fmtInt(r.allyHeal)} / ${fmtInt(r.allyShield)}` : "–") };
   const rank = { th: "#", td: r => cell(String(r.rank)) };
-  const counts = [{ th: "Casts", td: r => cell(String(r.casts)) }, { th: "Attacks", td: r => cell(String(r.attacks)) }];
+  // A unit with no mana bar and no cast (Ammo, manaless) has no Casts column.
+  const resource = tftResource(tstate.meta?.units.find(unit => unit.slug === d.unit));
+  const casts = resource && !resource.casts && d.rows.every(row => !row.casts) ? []
+    : [{ th: "Casts", ...(resource ? { title: resource.note } : {}), td: r => cell(String(r.casts)) }];
+  const attacks = { th: "Attacks", td: r => cell(String(r.attacks)) };
   if (!document.getElementById("tft-show-stats").checked) {
-    if (objective === "tank") return [rank, items, held, ...stress, ehp, ...soak.slice(1, 3), counts[0], soak[3]];
+    if (objective === "tank") return [rank, items, held, ...stress, ehp, ...soak.slice(1, 3), ...casts, soak[3]];
     if (pressured) return [rank, items, kill, dmg, dps, held, ...(d.pressureByBuild ? [body[0]] : [])];
     return [rank, items, kill, dps, dmg];
   }
-  if (objective === "tank") return [rank, items, held, ...stress, ehp, ...soak, ally, ...body, ...counts, dmg, ...stats];
-  if (pressured) return [rank, items, kill, dmg, dps, held, ...soak.slice(0, 3), ...body, ...counts, ...stats];
-  return [rank, items, kill, dps, dmg, ...counts, ...stats];
+  if (objective === "tank") return [rank, items, held, ...stress, ehp, ...soak, ally, ...body, ...casts, attacks, dmg, ...stats];
+  if (pressured) return [rank, items, kill, dmg, dps, held, ...soak.slice(0, 3), ...body, ...casts, attacks, ...stats];
+  return [rank, items, kill, dps, dmg, ...casts, attacks, ...stats];
 }
 
 function renderTftTable() {
@@ -3521,10 +3966,10 @@ function renderTftBreakdown(r) {
   if (!r) return;
   const tank = tstate.data.objective === "tank";
   const unit = tstate.meta?.units.find(unit => unit.slug === tstate.data.unit);
+  const casts = tftCastText(unit, r.casts);
   if (unit && typeof r.pressure === "boolean") {
     renderTftFight(unit, tstate.data.scenario, r);
-    document.getElementById("tft-selected-meta").textContent =
-      `${unit.cost} cost · ${r.role || unit.role} · ${r.form ? `${r.form} form · ${r.range} range` : unit.ability}`;
+    document.getElementById("tft-selected-meta").textContent = tftSelectedMeta(unit, r);
   }
   document.getElementById("tbd-title").textContent =
     `${tank ? "Build details" : "Damage breakdown"}: #${r.rank}: ${r.items.join(", ")}`;
@@ -3541,7 +3986,7 @@ function renderTftBreakdown(r) {
     (r.precision ? " with Precision" : "") + (r.form ? ` · ${r.form} form` : "") +
     (typeof r.pressure === "boolean" ? r.pressure ? " · takes incoming damage" : " · protected" : "") +
     ` · ${fmtInt(r.total)} damage · ${fmtInt(r.dps)} DPS · ` +
-    `${r.attacks} attacks · ${r.casts} casts`;
+    `${r.attacks} attacks · ${casts}`;
   const movement = !tank && tstate.data.scenario?.dummy?.meleeRepositionSeconds > 0
     ? tftMovementSummary(r, r.range) : "";
   const hint = document.getElementById("tbd-hint");
@@ -3555,7 +4000,7 @@ function renderTftBreakdown(r) {
       tftText("p", `${survival}. ${status}.`),
       tftText("p", `Opening EHP: ${fmtInt(r.physicalEhp)} physical / ${fmtInt(r.magicEhp)} magic ability damage. ${fmtInt(r.armor)} armor / ${fmtInt(r.mr)} MR after enemy sunder and shred` +
         (r.durability ? ` · ${r.durability}% starting durability` : "") + ". EHP excludes healing, shields and attack-only protection."),
-      tftText("p", `Regular fight: ${fmtInt(r.healed)} effective healing after heal cut · ${fmtInt(r.shielded)} damage absorbed by shields · ${r.casts} casts · ${fmtInt(r.absorbed)} damage received before defenses (${fmtInt(r.taken)} after defenses)` +
+      tftText("p", `Regular fight: ${fmtInt(r.healed)} effective healing after heal cut · ${fmtInt(r.shielded)} damage absorbed by shields · ${casts} · ${fmtInt(r.absorbed)} damage received before defenses (${fmtInt(r.taken)} after defenses)` +
         (r.denied ? ` · ${fmtInt(r.denied)} damage denied (${r.ccTime}s of stuns)` : "") + "."),
       ...(r.allyHeal || r.allyShield ? [tftText("p", `Potential team utility: ${fmtInt(r.allyHeal)} ally healing / ${fmtInt(r.allyShield)} ally shielding. Ally health and survival are not simulated; these totals do not affect the ranking.`)] : []),
       tftText("p", `Damage breakdown for the regular fight: ${stats}.`));

@@ -337,6 +337,24 @@ function refreshWhen(refresh) {
   return date && Number.isFinite(date.getTime()) ? date : null;
 }
 
+// What TFT data stands on, from meta.json or the refresh heartbeat's
+// `published` ({set, patch, pbe, unverified, setStart, release}): PBE data
+// nothing has checked, a set start (the set's first notes), unverified data,
+// or null for an ordinary audited patch.
+function tftStanding(source) {
+  if (!source || typeof source !== "object" || !source.patch) return null;
+  let standing;
+  if (source.pbe) standing = { state: "pbe", label: "PBE data, unverified",
+    detail: "Riot has published no patch notes for this set yet, so these numbers come from the PBE game data and nothing has been checked against notes." };
+  else if (source.setStart) standing = { state: "set-start", label: `Set start (${String(source.patch).replace(/[a-z]$/, "")} launch notes)`,
+    detail: "Checked against the set’s first Riot patch notes: values the notes mention agree or were corrected, and the rest come from the game data." };
+  else if (source.unverified) standing = { state: "unverified", label: "Unverified data",
+    detail: "No Riot patch-note check has passed for this data yet." };
+  else return null;
+  const release = typeof source.release === "string" && source.release ? source.release : null;
+  return { ...standing, release, title: standing.detail + (release ? ` Game data release ${release}.` : "") };
+}
+
 // ---------------- data view ----------------
 async function loadInventory() {
   const meta = await api("api/meta.json");
@@ -352,8 +370,7 @@ async function loadInventory() {
   }));
   document.querySelector("#jobs tbody").replaceChildren(...(meta.jobs || []).map(j => {
     const tr = document.createElement("tr");
-    const st = jobStatus(j);
-    tr.append(cell(j.name), cell(j.runs), cell(st.text, st.cls), cell(j.desc));
+    tr.append(cell(j.name), cell(j.runs), jobStatusCell(j), cell(j.desc));
     return tr;
   }));
   document.querySelector("#inv tbody").replaceChildren(...meta.inventory.map(r => {
@@ -422,6 +439,24 @@ function jobStatus(j) {
   if (j.lastExit !== 0) return { text: `failed ${when} (exit ${j.lastExit})`, cls: "neg" };
   if (hrs > 48) return { text: `last ran ${when}; timer may be dead`, cls: "neg" };
   return { text: `ok, ran ${when}`, cls: "pos" };
+}
+
+// The TFT refresh row also says what the dashboard serves when that is not an
+// ordinary audited patch, or is still the previous set's publication.
+function jobStatusCell(j) {
+  const st = jobStatus(j), td = cell(st.text, st.cls);
+  const published = j.published && typeof j.published === "object" ? j.published : null;
+  const standing = tftStanding(published);
+  const otherSet = !!published && Number.isInteger(j.set) && Number.isInteger(published.set) && published.set !== j.set;
+  if (standing || otherSet) {
+    const line = document.createElement("span");
+    line.className = "job-standing";
+    line.textContent = `Serving Set ${published.set} · ${published.patch}` + (standing ? `: ${standing.label}` : "") +
+      (otherSet ? ` until Set ${j.set} first publishes` : "") + ".";
+    if (standing) line.title = standing.title;
+    td.append(line);
+  }
+  return td;
 }
 
 // Outcome check, independent of the job: is the newest snapshot the live
@@ -538,6 +573,7 @@ function updateHash(push = false) {
     if (tflex.cost === 2 || tflex.cost === 3) parts.push(`fcost=${tflex.cost}`);
     if (tflex.minCost > 1) parts.push(`fmincost=${tflex.minCost}`);
     if (tflex.locked.length) parts.push(`fkeep=${encodeURIComponent([...tflex.locked].sort().join(","))}`);
+    if (tflex.unlocked?.length) parts.push(`funl=${encodeURIComponent([...tflex.unlocked].sort().join(","))}`);
     if (tflex.page > 1) parts.push(`fpage=${tflex.page}`);
   }
   const hash = "#" + parts.join("&");

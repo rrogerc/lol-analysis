@@ -5002,6 +5002,1015 @@ async function runNavigationUiSuite() {
 }
 
 // ============================================================================
+// 9. Set 19 Trait Flex Worker: shop tiers apart from prices, locked units
+// ============================================================================
+
+function runSet19FlexWorkerSuite() {
+  // Set 19's shop: five visible champions, no Wisp phase; tier 5 holds 7-costs.
+  const shop = {
+    costOdds: [0.15, 0.20, 0.32, 0.30, 0.03],
+    championCounts: [14, 13, 14, 13, 8],
+    bagCopies: [30, 25, 18, 10, 9],
+    refreshCost: 2,
+    visibleSlots: [5],
+  };
+
+  // Gold requirements may list each champion's price in a tier: the shops
+  // needed are the tier's, only the purchase total moves.
+  for (const coreCost of [4, 2, 3]) {
+    const plainReq = [1, 1, 1, 1, 1], priced = [1, 1, 1, 1, [7]];
+    const base = tftFlexGoldEstimate(shop, plainReq, coreCost), seven = tftFlexGoldEstimate(shop, priced, coreCost);
+    assert.equal(seven.expectedShops, base.expectedShops, `A 7-cost rolls like any tier-5 champion (core ${coreCost})`);
+    assert.equal(seven.purchaseGold - base.purchaseGold, 2, `A 7-cost is bought for 7 gold, not 5 (core ${coreCost})`);
+    near(seven.totalGold, seven.refreshGold + seven.purchaseGold, "Totals add up with a priced tier");
+    assert.deepEqual(plain(seven.copiesByCost), plain(base.copiesByCost), "Copies stay counted by shop tier");
+  }
+  assert.equal(tftFlexGoldEstimate(shop, [0, 0, 0, 0, [5, 7]], 4).purchaseGold, 12, "A tier lists every champion's own price");
+  assert.deepEqual(plain(tftFlexGoldEstimate(shop, [0, 0, 0, 0, [5]], 4)), plain(tftFlexGoldEstimate(shop, [0, 0, 0, 0, 1], 4)),
+    "A tier priced at its own cost equals the plain count");
+  assert.throws(() => tftFlexGoldEstimate(shop, [0, 0, 0, 0, [0]], 4), /nonnegative/, "Prices are whole gold amounts");
+  assert.throws(() => tftFlexGoldEstimate(shop, [0, 0, 0, 0, Array(9).fill(7)], 4), /at most eight/);
+
+  // Five visible slots every shop: a single phase, and no slower than Set 18's alternating 4 and 5.
+  const five = tftFlexGoldEstimate(shop, [0, 0, 0, 2, 0], 4), alternating = tftFlexGoldEstimate({ ...shop, visibleSlots: [4, 5] }, [0, 0, 0, 2, 0], 4);
+  assert.equal(five.diagnostics.shopsByInitialPhase.length, 1, "Set 19 has no Wisp phase to average");
+  assert(five.expectedShops < alternating.expectedShops, "Seeing five champions every shop needs fewer shops");
+
+  // Lobby pool units carry a shop tier apart from their price.
+  const pool = [];
+  for (let tier = 1; tier <= 5; ++tier) for (let index = 0; index < shop.championCounts[tier - 1]; ++index) {
+    pool.push({ api: `u${tier}-${index}`, cost: tier, heldCopies: index % 3 });
+  }
+  const sevenPool = pool.map(unit => unit.api === "u5-0" ? { api: "seven", cost: 7, tier: 5, heldCopies: unit.heldCopies } : unit);
+  const targets = [{ api: "u4-0", cost: 4 }, { api: "u4-1", cost: 4 }, { api: "u2-0", cost: 2 }];
+  for (const options of [{}, { exactStateLimit: 0, samples: 256 }]) {
+    const five = tftFlexLobbyEstimate(shop, pool, [...targets, { api: "u5-0", cost: 5 }], options);
+    const seven = tftFlexLobbyEstimate(shop, sevenPool, [...targets, { api: "seven", cost: 7 }], options);
+    assert.equal(seven.expectedShops, five.expectedShops, `Shops needed ignore a champion's price (${five.method})`);
+    assert.equal(seven.purchaseGold - five.purchaseGold, 2, "The 7-cost adds its own price");
+    assert.notEqual(seven.signature, five.signature, "The cache signature separates rosters that cost different gold");
+    assert.deepEqual(plain(seven.targetGroups), plain(five.targetGroups), "Target groups stay by shop tier");
+  }
+  assert.throws(() => tftFlexLobbyEstimate(shop, sevenPool, [...targets, { api: "seven", cost: 5 }]), /lobby target/,
+    "A target must name its champion's price");
+  assert.throws(() => tftFlexLobbyEstimate(shop, pool.map(unit => unit.api === "u5-0" ? { ...unit, cost: 7 } : unit), targets),
+    /pool unit/, "A champion that costs more than 5 must state its tier");
+  assert.throws(() => tftFlexLobbyEstimate(shop, pool.map(unit => unit.api === "u5-0" ? { ...unit, tier: 6 } : unit), targets), /pool unit/);
+
+  // A locked champion is absent: no copies, no count, and not buyable.
+  const lockedPool = [...pool, { api: "quest", cost: 4, heldCopies: 0, locked: true }];
+  const withLock = tftFlexLobbyEstimate(shop, lockedPool, targets), withoutLock = tftFlexLobbyEstimate(shop, pool, targets);
+  assert.equal(withLock.expectedShops, withoutLock.expectedShops, "A locked champion leaves its tier unchanged");
+  assert.equal(withLock.signature, withoutLock.signature);
+  const lockedTarget = tftFlexLobbyEstimate(shop, lockedPool, [...targets, { api: "quest", cost: 4 }]);
+  assert.equal(lockedTarget.available, false);
+  assert.equal(lockedTarget.totalGold, Infinity);
+  assert.deepEqual(plain(lockedTarget.unavailableTargets.map(target => [target.api, target.reason])), [["quest", "locked"]]);
+  const unlockedPool = [...pool, { api: "quest", cost: 4, heldCopies: 0 }];
+  assert.throws(() => tftFlexLobbyEstimate(shop, unlockedPool, targets), /every shop champion/, "An unlocked champion must be counted in its tier");
+  const unlocked = tftFlexLobbyEstimate({ ...shop, championCounts: [14, 13, 14, 14, 8] }, unlockedPool, [...targets, { api: "quest", cost: 4 }]);
+  assert(unlocked.available && Number.isFinite(unlocked.totalGold), "A champion marked unlocked is an ordinary tier member");
+  assert.throws(() => tftFlexLobbyEstimate(shop, [...pool, { api: "quest", cost: 4, heldCopies: 0, locked: "yes" }], targets), /pool unit/);
+
+  // Still one self-contained file for a Worker and for require().
+  const isolated = vm.createContext({});
+  vm.runInContext(WORKER_SOURCE, isolated);
+  assert.deepEqual(plain(isolated.tftFlexGoldEstimate(shop, [1, 1, 1, 1, [7]], 2)), plain(tftFlexGoldEstimate(shop, [1, 1, 1, 1, [7]], 2)));
+  const { Worker, workers } = createWorkerClass();
+  const worker = new Worker("tft-flex-worker.js");
+  const replies = [];
+  worker.onmessage = ({ data }) => replies.push(data);
+  worker.postMessage({ id: 1, shop, requirements: [0, 1, 0, 2, [7]], coreCost: 4 });
+  worker.postMessage({ id: 2, shop, pool: sevenPool, targets: [{ api: "seven", cost: 7 }] });
+  return until(() => replies.length === 2, "The worker answers both Set 19 requests").then(() => {
+    assert.equal(workers.length, 1);
+    const gold = replies.find(reply => reply.id === 1), lobby = replies.find(reply => reply.id === 2);
+    assert(gold.ok && lobby.ok, "The worker accepts priced tiers and tiered pool units");
+    assert.deepEqual(plain(gold.result), plain(tftFlexGoldEstimate(shop, [0, 1, 0, 2, [7]], 4)));
+    assert.equal(lobby.result.purchaseGold, 7);
+    ++passedSuites;
+  });
+}
+
+// ============================================================================
+// 10. Set 19 Trait Flex UI: unlocks, star counting, unique traits, 7-costs
+// ============================================================================
+
+async function runSet19FlexUiSuite() {
+  const page = loadDashboard();
+  const ctx = page.context;
+
+  function fixture19() {
+    const trait = (api, levels, extra = {}) => ({ api, name: api.toUpperCase(), levels, icon: "/trait.png", ...extra });
+    const unit = (slug, cost, traitApis, frontline, extra = {}) => ({
+      api: `DA_${slug}`, slug, name: slug.toUpperCase(), cost, icon: "/unit.png",
+      role: frontline ? "Magic Tank" : "Magic Caster", kind: frontline ? "Tank" : "Caster", objective: frontline ? "tank" : "carry",
+      range: frontline ? 1 : 4, frontline, backline: !frontline, slotCost: 1, traitApis,
+      traitContributions: Object.fromEntries(traitApis.map(api => [api, 1])), ...extra,
+    });
+    const units = [
+      unit("kda-1", 1, ["kda", "guard"], true),
+      unit("guard-1", 1, ["guard"], true),
+      unit("blast-1", 1, ["blast", "kda"], false),
+      unit("kda-2", 2, ["kda", "blast"], false),
+      unit("guard-2", 2, ["guard", "blast"], true),
+      unit("two-a", 2, ["guard", "kda"], true),
+      unit("two-b", 2, ["blast"], false),
+      unit("blast-3", 3, ["blast"], false),
+      unit("front-3", 3, ["guard"], true),
+      unit("anchor-a", 4, ["kda", "guard"], true),
+      unit("anchor-b", 4, ["kda", "blast"], false),
+      unit("loner", 4, ["emo"], true),
+      unit("hidden", 4, ["guard", "blast"], false, { locked: true, unlock: { conditions: "Win 3 combats in a row", levelRequired: 7 } }),
+      unit("star", 5, ["blast", "glam"], false),
+      unit("baron", 7, ["band"], true, { tier: 5, slotCost: 2, range: 2, locked: true, unlock: { conditions: "Collect all 5 instruments." } }),
+    ];
+    return {
+      schema: "tft-trait-flex-v1", revision: "set19-v1", publicationRevision: "site-19", set: 19, patch: "19.1", level: 8, boardSlots: 8,
+      units,
+      traits: [
+        trait("kda", [3, 5, 7], { count: "stars", questLevels: [21] }),
+        trait("guard", [2, 4]),
+        trait("blast", [2, 4]),
+        trait("emo", [1], { scored: false }),
+        trait("glam", [1], { scored: false }),
+        trait("band", [1], { scored: false }),
+      ],
+      shop: { schema: "tft-level-eight-shops-v1", set: 19, level: 8, costOdds: [0.15, 0.20, 0.32, 0.30, 0.03],
+        bagCopies: [30, 25, 18, 10, 9], refreshCost: 2, visibleSlots: [5], sources: [],
+        championCounts: [3, 4, 2, 3, 1], lockedCounts: [0, 0, 0, 1, 1] },
+      lobbyStats: { schema: "tft-lobby-stats-v1", set: 19, patch: "19.1", profiles: [], defaultProfile: null,
+        unavailable: "Lobby statistics are not available for Set 19 yet: tactics.tools has no verified Set 19 statistics." },
+      limitations: ["Locked champions stay out until marked.", "7-costs roll in tier 5."],
+      teamPlanner: { format: "tft-team-planner-v2", slots: 10, set: 19,
+        unitCodes: Object.fromEntries(units.map((u, index) => [u.api, (index + 1).toString(16).padStart(3, "0")])),
+        copyNote: "Copies champions; items, stars and positions are not included.",
+        unitNotes: { DA_baron: "Baron Nashor is written as one champion entry; unconfirmed." } },
+    };
+  }
+
+  function fixture18() {
+    const raw = fixture19();
+    raw.set = 18; raw.patch = "18.3";
+    raw.units = raw.units.filter(unit => !unit.locked && unit.cost <= 5).map(unit => ({ ...unit }));
+    raw.traits = raw.traits.map(trait => ({ api: trait.api, name: trait.name, levels: trait.levels, icon: trait.icon }));
+    raw.shop = { ...raw.shop, set: 18, visibleSlots: [4, 5], championCounts: [3, 4, 2, 3, 1] };
+    delete raw.shop.lockedCounts; delete raw.limitations;
+    raw.lobbyStats = { schema: "tft-lobby-stats-v1", set: 18, patch: "18.3", profiles: [], defaultProfile: null };
+    raw.teamPlanner = { format: "tft-team-planner-v2", slots: 10, set: 18, unitCodes: raw.teamPlanner.unitCodes };
+    return raw;
+  }
+
+  // Normalization: optional fields appear only where the catalog states them.
+  const raw = fixture19(), snapshot = JSON.stringify(raw);
+  const catalog = ctx.tftFlexCatalog(raw);
+  assert.equal(JSON.stringify(raw), snapshot, "Normalizing a Set 19 catalog leaves its data untouched");
+  assert.deepEqual(plain(catalog.costs), [1, 2, 3, 4, 5, 7]);
+  assert.equal(catalog.starTraits, true); assert.equal(catalog.unscored, true); assert.equal(catalog.questLocks, true);
+  assert.deepEqual(plain(catalog.limitations), raw.limitations);
+  const baron = catalog.unitsBySlug.get("baron");
+  assert.equal(ctx.tftFlexTier(baron), 5, "A 7-cost rolls in tier 5");
+  assert.equal(baron.slotCost, 2);
+  assert.equal(baron.locked, true);
+  assert.equal(catalog.traitsByApi.get("kda").stars, true);
+  assert.deepEqual(plain(catalog.traitsByApi.get("kda").questLevels), [21]);
+  assert.equal(catalog.traitsByApi.get("emo").scored, false);
+  assert.deepEqual(plain(catalog.unitsBySlug.get("loner").coverageTraits), ["emo"], "A unique-only core is covered by its unique trait");
+  assert.deepEqual(plain(catalog.unitsBySlug.get("star").coverageTraits), ["blast"], "Otherwise only scored traits cover a core");
+  for (const [label, mutate] of [
+    ["7-cost without a tier", r => { delete r.units.find(u => u.slug === "baron").tier; }],
+    ["tier above 5", r => { r.units.find(u => u.slug === "baron").tier = 6; }],
+    ["tier that contradicts a cost of 5 or less", r => { r.units.find(u => u.slug === "star").tier = 4; }],
+    ["unknown count rule", r => { r.traits[0].count = "items"; }],
+  ]) {
+    const broken = fixture19(); mutate(broken);
+    assert.throws(() => ctx.tftFlexCatalog(broken), /Unexpected/, `Rejects ${label}`);
+  }
+  const legacy = ctx.tftFlexCatalog(fixture18());
+  assert.equal(legacy.starTraits || legacy.unscored || legacy.questLocks, false, "A Set 18 catalog has none of the Set 19 rules");
+  const legacyKeys = ["api", "slug", "name", "cost", "icon", "role", "kind", "objective", "range", "frontline", "backline", "slotCost", "traitApis", "traitContributions", "contributions"];
+  assert(legacy.units.every(unit => JSON.stringify(Object.keys(unit)) === JSON.stringify(legacyKeys)), "Set 18 units normalize to the same fields as before");
+  assert(legacy.traits.every(trait => JSON.stringify(Object.keys(trait)) === JSON.stringify(["api", "name", "icon", "levels", "sharedLevels"])),
+    "Set 18 traits normalize to the same fields as before");
+  assert.equal(ctx.tftFlexStarView(legacy, 2), legacy, "A catalog without star-counted traits is its own view");
+  assert.equal(ctx.tftFlexShop(legacy, ["anything"]), legacy.shop, "A catalog without locks keeps its shop object");
+
+  // Star counting: each K/DA member adds its star target, which the core cost sets.
+  const base = { minFrontline: 1, locked: [], unlocked: [], preference: "breadth" };
+  const fourBoard = ctx.tftFlexEvaluate(catalog, ["anchor-a", "anchor-b", "kda-1", "kda-2", "blast-1", "guard-1", "guard-2", "front-3"],
+    { ...base, cost: 4, cores: ["anchor-a", "anchor-b"] });
+  const kdaFour = fourBoard.activeTraits.find(trait => trait.api === "kda");
+  assert.equal(fourBoard.valid, true);
+  assert.equal(kdaFour.count, 7, "Two 2-star 4-costs and three 1-stars make 7 star levels");
+  assert.equal(kdaFour.breakpoint, 7);
+  const twoBoard = ctx.tftFlexEvaluate(catalog, ["kda-2", "two-a", "anchor-a", "kda-1", "blast-1", "guard-1", "guard-2", "front-3"],
+    { ...base, cost: 2, cores: ["kda-2", "two-a"] });
+  assert.equal(twoBoard.activeTraits.find(trait => trait.api === "kda").count, 9, "3-star 2-cost cores add three each; the 4-cost is 1-star here");
+  assert.equal(twoBoard.activeTraits.find(trait => trait.api === "guard").count, 6, "Unit-counted traits still count units");
+  assert.equal(ctx.tftFlexStarView(catalog, 4), ctx.tftFlexStarView(catalog, 4), "Each core cost's view is built once");
+  assert.equal(ctx.tftFlexStarView(ctx.tftFlexStarView(catalog, 4), 2), ctx.tftFlexStarView(catalog, 2), "A view never stacks on another view");
+  assert.equal(catalog.unitsBySlug.get("anchor-a").traitContributions.kda, 1, "The base catalog keeps one contribution per member");
+  const changes = ctx.tftFlexTraitChanges(fourBoard, ctx.tftFlexEvaluate(catalog,
+    ["anchor-a", "anchor-b", "kda-1", "guard-2", "blast-1", "guard-1", "two-b", "front-3"], { ...base, cost: 4, cores: ["anchor-a", "anchor-b"] }));
+  const kdaChange = changes.find(change => change.api === "kda");
+  assert.deepEqual([kdaChange.beforeCount, kdaChange.afterCount, kdaChange.afterBreakpoint], [7, 6, 5], "Trait changes count star levels too");
+
+  // Unique traits show but do not score; a quest-only prismatic tier is never reached by counting.
+  const withStar = ctx.tftFlexEvaluate(catalog, ["anchor-a", "anchor-b", "star", "kda-1", "kda-2", "guard-1", "guard-2", "front-3"],
+    { ...base, cost: 4, cores: ["anchor-a", "anchor-b"], allowFive: true });
+  assert(!withStar.activeTraits.some(trait => trait.api === "glam"), "A unique trait is not an active scored trait");
+  assert.deepEqual(plain(withStar.unscoredTraits.map(trait => trait.api)), ["glam"]);
+  assert.equal(withStar.score, 3 * withStar.activeCount + withStar.extraTiers, "Score counts scored traits only");
+  const lonerBoard = ctx.tftFlexEvaluate(catalog, ["loner", "anchor-a", "kda-1", "kda-2", "blast-1", "guard-1", "guard-2", "front-3"],
+    { ...base, cost: 4, cores: ["anchor-a", "loner"] });
+  assert.equal(lonerBoard.valid, true, "A core with only a unique trait needs no shared trait");
+  assert.deepEqual(plain(lonerBoard.coreCoverage.loner.map(trait => trait.api)), ["emo"]);
+  assert(!catalog.traitsByApi.get("kda").levels.includes(21), "K/DA's quest tier is not a counted breakpoint");
+
+  // Locked champions stay out of the shop, the search and kept units until marked unlocked.
+  const browse = await ctx.tftFlexBrowse(catalog, { cost: 4, cores: [], preference: "breadth", minFrontline: 3, allowFive: true, locked: [], unlocked: [] });
+  assert(browse.boards.length, "Open champions still form boards");
+  assert(!browse.boards.some(b => b.units.some(unit => unit.locked)), "No board uses a locked champion");
+  assert.equal(browse.pairsTotal, 3, "Only open 4-costs pair up as cores");
+  const opened = await ctx.tftFlexBrowse(catalog, { cost: 4, cores: [], preference: "breadth", minFrontline: 3, allowFive: true, locked: [], unlocked: ["hidden", "baron"] });
+  assert.equal(opened.pairsTotal, 6, "A champion marked unlocked can be a core");
+  assert(opened.boards.some(b => b.units.some(unit => unit.slug === "hidden")), "and joins boards");
+  await assert.rejects(() => ctx.tftFlexBrowse(catalog, { cost: 4, cores: ["hidden", "anchor-a"], locked: [], unlocked: [] }), /HIDDEN is locked/);
+  await assert.rejects(() => ctx.tftFlexSearch(catalog, { cost: 4, cores: ["anchor-a", "anchor-b"], locked: ["baron"], allowFive: true, unlocked: [] }), /BARON is locked/);
+  assert.deepEqual(plain(ctx.tftFlexShop(catalog, []).championCounts), [3, 4, 2, 3, 1]);
+  assert.deepEqual(plain(ctx.tftFlexShop(catalog, ["hidden", "baron", "anchor-a"]).championCounts), [3, 4, 2, 4, 2], "Unlocks join their shop tier");
+  const keptBaron = await ctx.tftFlexSearch(catalog, { cost: 4, cores: ["anchor-a", "anchor-b"], locked: ["baron"], allowFive: true,
+    unlocked: ["baron"], minFrontline: 2 });
+  assert(keptBaron.boards.length && keptBaron.boards.every(b => b.slotsUsed === 8 && b.units.length === 7), "Baron fills two team slots");
+  await assert.rejects(() => ctx.tftFlexSearch(catalog, { cost: 4, cores: ["anchor-a", "anchor-b"], locked: ["baron"], unlocked: ["baron"] }),
+    /Enable 5- and 7-cost supports or stop keeping BARON/, "The 5-cost switch names 7-costs and the kept-unit wording avoids 'unlock'");
+
+  // Gold: tiers price 7-costs at 7; the lobby pool marks what is still locked.
+  const baronBoard = keptBaron.boards[0];
+  const requirements = ctx.tftFlexGoldRequirements(baronBoard);
+  assert.deepEqual(plain(requirements[4]), [7], "The 7-cost is listed by price in tier 5");
+  assert.equal(requirements.slice(0, 4).every(Number.isInteger), true, "Other tiers keep plain counts");
+  const gold = ctx.tftFlexGoldEstimate(ctx.tftFlexShop(catalog, ["baron"]), requirements, 4);
+  assert.equal(gold.purchaseGold, ctx.tftFlexSortValue(baronBoard, "purchaseGold"), "Expected gold and the unit-gold column agree");
+  assert.deepEqual(plain(ctx.tftFlexGoldRequirements(fourBoard)), [3, 2, 1, 2, 0], "A board without 7-costs keeps Set 18's requirement shape");
+  const profile = { id: "p", patch: "19.1", rankLabel: "Test", units: catalog.units.map(unit => ({ api: unit.api, cost: unit.cost, copiesPerPlayer: 0.5 })) };
+  const lobbyPool = ctx.tftFlexLobbyPool(catalog, profile, { players: 7, development: 1, unlocked: ["hidden"] });
+  const poolBy = new Map(lobbyPool.map(unit => [unit.api, unit]));
+  assert.deepEqual(plain(poolBy.get("DA_baron")), { api: "DA_baron", cost: 7, heldCopies: 4, tier: 5, locked: true });
+  assert.equal(poolBy.get("DA_hidden").locked, undefined, "A champion marked unlocked is in the lobby pool");
+  const lobby = ctx.tftFlexLobbyEstimate(ctx.tftFlexShop(catalog, ["hidden"]), lobbyPool, ctx.tftFlexLobbyTargets(fourBoard));
+  assert(Number.isFinite(lobby.totalGold), "The lobby estimate accepts a pool with locked and tiered champions");
+
+  // Interface.
+  const h = loadDashboard();
+  const hc = h.context;
+  hc.META = { tiers: ["fixture"], defaultTier: "fixture", platforms: [] };
+  hc.state.view = "tft"; hc.state.tier = "fixture";
+  Object.assign(hc.tstate, { mode: "traits", meta: null, status: null });
+  hc.updateHash = () => {}; hc.scheduleTftStatus = () => {};
+  let current = fixture19();
+  h.setResponder(async url => {
+    assert.equal(url, "api/tft/traits.json", "Trait flex fetches only its catalog");
+    return current;
+  });
+  const settle = () => until(() => !hc.tflex.searching && !hc.tflex.loading, "Set 19 trait search settles");
+  await hc.loadTftFlex(); await settle();
+  assert(hc.tflex.boards.length, "Set 19 boards load");
+  const el = id => h.element(id);
+  assert.equal(el("tft-flex-unlocks").hidden, false, "The unlock picker shows for a set with locked champions");
+  assert(el("tft-flex-unlock-summary").textContent.includes("none of 2 marked"));
+  assert(el("tft-flex-unlock-note").textContent.includes("Set 19 locks 2 champions"));
+  assert.equal(el("tft-flex-five-label").textContent, " Allow 5- and 7-cost supports");
+  assert(el("tft-flex-context").textContent.includes("Units use 1–4 costs.") && el("tft-flex-context").textContent.includes("0 marked"));
+  assert.equal(el("tft-flex-phase-note").textContent, "Every shop shows 5 champions. Gold is an expectation for the named roster; accepting substitutes can reduce the cost.");
+  assert(!el("tft-flex-refresh-note").textContent.includes("Wisp"), "No Wisp text for a set without Wisps");
+  assert.equal(el("tft-flex-limits").hidden, false);
+  assert.equal(el("tft-flex-limitations").children.length, 2);
+  assert(el("tft-flex-limits-summary").textContent.includes("Set 19"));
+  assert(el("tft-flex-score-note").textContent.includes("except unique traits") && el("tft-flex-score-note").textContent.includes("KDA counts the star levels"));
+  assert(el("tft-flex-lobby-context").textContent.includes("not available for Set 19 yet"), "The lobby panel says plainly that statistics are not available");
+  const shopRows = el("tft-flex-shop-table").querySelector("tbody").children;
+  assert.equal(shopRows[4].children[0].textContent, "5 and 7", "Tier 5 lists the 7-costs that roll in it");
+  assert(el("tft-flex-shop-table").textContent.includes("Still locked"));
+  const hiddenButton = () => el("tft-flex-unit-seg").querySelectorAll("button").find(button => button.dataset.key === "hidden");
+  assert.equal(hiddenButton().disabled, true, "A locked 4-cost cannot be picked as a core");
+  assert(hiddenButton().title.includes("Level 7+: Win 3 combats in a row."));
+  assert(!el("tft-flex-lock-list").textContent.includes("HIDDEN"), "A locked champion cannot be kept");
+  assert(!hc.tflex.boards.some(b => b.units.some(unit => unit.locked)));
+  const unlockBox = el("tft-flex-unlock-list").querySelectorAll("input").find(input => input.dataset.unit === "hidden");
+  unlockBox.checked = true;
+  await unlockBox.fire("change"); await settle();
+  assert.deepEqual(plain(hc.tflex.unlocked), ["hidden"]);
+  assert.equal(hiddenButton().disabled, false, "Marking it unlocked makes it a core choice");
+  assert(el("tft-flex-lock-list").textContent.includes("HIDDEN"));
+  assert.equal(el("tft-flex-shop-table").querySelector("tbody").children[3].children[2].textContent, "4", "The shop table counts the unlocked 4-cost");
+  assert(hc.tflex.boards.some(b => b.units.some(unit => unit.slug === "hidden")), "The search uses the unlocked champion");
+  const goldBoard = hc.tflex.boards.find(b => b.gold);
+  assert(goldBoard && Number.isFinite(goldBoard.gold.totalGold), "Gold estimates run against the player's own shop");
+  hc.restoreTftFlexHash({});
+  assert.deepEqual(plain(hc.tflex.unlocked), ["hidden"], "A link without unlocks keeps this session's marks");
+  hc.restoreTftFlexHash({ funl: "baron,hidden" });
+  assert.deepEqual(plain(hc.tflex.unlocked), ["baron", "hidden"], "A link can carry unlocks");
+  const copy = hc.tftCompositionCopyButton(baronBoard, hc.tflex.catalog.teamPlanner).children[0];
+  assert.equal(copy.title, "Paste into TFT’s Team Planner. Copies champions; items, stars and positions are not included. Baron Nashor is written as one champion entry; unconfirmed.",
+    "The copy button states the catalog's limits and the unverified Baron entry");
+  assert.match(hc.tftCompositionTeamCode(baronBoard, hc.tflex.catalog.teamPlanner), /^02[0-9a-f]{30}TFTSet19$/, "Baron is one of seven code entries");
+  const tooltip = hc.tftFlexUnitTooltip(hc.tflex.catalog.unitsBySlug.get("baron"), null).map(node => node.textContent).join(" ");
+  assert(tooltip.includes("7 cost · rolls in the 5-cost shop tier") && tooltip.includes("unique trait"), "Tooltips explain the tier and the unique trait");
+  const kdaTip = hc.tftFlexUnitTooltip(fourBoard.units.find(unit => unit.slug === "anchor-a"), fourBoard).map(node => node.textContent).join(" ");
+  assert(kdaTip.includes("KDA: 7 star levels") && kdaTip.includes("Prismatic 21 needs its Prismatic Quest"));
+
+  // The same interface with a Set 18 catalog keeps Set 18's text and hides Set 19's panels.
+  current = fixture18(); hc.tflex.unlocked = [];
+  await hc.loadTftFlex({ force: true }); await settle();
+  assert.equal(el("tft-flex-unlocks").hidden, true);
+  assert.equal(el("tft-flex-limits").hidden, true);
+  assert.equal(el("tft-flex-five-label").textContent, " Allow 5-cost supports");
+  assert.equal(el("tft-flex-refresh-note").textContent, "Every refresh costs 2 gold. No free shops, leveling costs, income, Wisp purchases, or augments are included. Shop-changing traits are assumed inactive during the rolldown.");
+  assert.equal(el("tft-flex-phase-note").textContent, "Set 18 alternates shops with 4 and 5 visible champions because a Wisp hides the rightmost champion every other shop. The estimate averages both possible starting phases. Gold is an expectation for the named roster; accepting substitutes can reduce the cost.");
+  const htmlText = id => INDEX_HTML.match(new RegExp(`id="${id}">([^<]*)<`))[1];
+  for (const id of ["tft-flex-score-note", "tft-flex-coverage-note", "tft-flex-refresh-note", "tft-flex-phase-note"]) {
+    assert.equal(el(id).textContent, htmlText(id), `Set 18 renders the original ${id} text`);
+  }
+  assert.equal(el("tft-flex-shop-table").querySelector("thead").textContent, "CostLevel 8 oddsChampionsCopies per championCopies required");
+  assert.equal(el("tft-flex-lobby-context").textContent, "Typical lobby estimates are unavailable for patch 18.3. Matching statistics need to be published.");
+  const legacyCopy = hc.tftCompositionCopyButton(hc.tflex.boards[0], hc.tflex.catalog.teamPlanner).children[0];
+  assert.equal(legacyCopy.title, "Paste into TFT’s Team Planner. Copies champions; items, stars, positions and Alpha marks are not included.");
+
+  ++passedSuites;
+}
+
+// ============================================================================
+// 11-12. Set 19 builds, leaderboard and data standing
+// ============================================================================
+
+// A Set 19-shaped api/tft/meta.json: the two Akalis, cost-7 units, a kit
+// trait, K/DA's star-counted levels and units without a mana bar.
+function set19Meta(overrides = {}) {
+  const trait = (api, name, levels, styles, extra = {}) => ({
+    api, name, icon: null, description: `${name} description.`, levels, styles,
+    count: "units", modeled: true, note: null, ...extra,
+  });
+  const traits = {
+    kda: trait("DA_KDA19", "K/DA", [3, 5, 7, 10, 13, 15, 21], [1, 3, 3, 3, 3, 4, 5],
+      { count: "stars", note: "K/DA: the breakpoints count the members' total star levels" }),
+    trueDamage: trait("DA_TrueDamage19", "True Damage", [3, 5], [1, 4]),
+    freestyle: trait("DA_Akali_TrueDamage19_UniqueTrait", "Freestyle", [1], [6],
+      { note: "Part of Akali's kit: modeled by its driver." }),
+    band: trait("DA_BaronNashor19_UniqueTrait", "One Monster Band", [1], [6],
+      { note: "Part of Baron Nashor's kit: modeled by its driver." }),
+    producer: trait("DA_Sona19_UniqueTrait", "Producer", [1], [6], { note: "Part of Sona's kit: modeled by its driver." }),
+    pentakill: trait("DA_Pentakill19", "Pentakill", [3, 5, 7], [1, 3, 4]),
+    trickshot: trait("DA_Trickshot19", "Trickshot", [2, 3, 4], [1, 3, 4]),
+    bodyguard: trait("DA_Bodyguard19", "Bodyguard", [2, 4, 6], [1, 3, 4]),
+    jazz: trait("DA_Jazz19", "Jazz", [2, 3, 4], [1, 3, 4]),
+    slayer: trait("DA_Mosher19", "Slayer", [2, 4, 6], [1, 3, 4]),
+    rock: trait("DA_DemonVision19", "Rock", [3, 4, 5, 7], [1, 3, 3, 4]),
+  };
+  const bonus = (t, breakpoint) => ({ api: t.api, breakpoint, notes: [`${t.name} bonus at ${breakpoint}.`] });
+  const unit = (slug, api, name, cost, role, objective, own, extra = {}) => ({
+    slug, api, name, icon: null, cost, role, kind: role.split(" ").at(-1), resource: "Mana", attack: true, objective,
+    stars: cost <= 3 ? [1, 2, 3] : [1, 2], duration: objective === "tank" ? 60 : 30,
+    traits: own.map(t => t.name), traitApis: own.map(t => t.api), ability: `${name} ability`,
+    traitBonuses: { bare: [], low: [], high: [] }, forms: [], traitsModeled: [], traitsUnmodeled: [], note: null, ...extra,
+  });
+  const units = [
+    unit("gnar", "DA_Gnar19", "Gnar", 1, "Hybrid Specialist", "carry", [traits.pentakill, traits.trickshot], {
+      resource: "Ammo", traitsModeled: ["Pentakill", "Trickshot"],
+      traitBonuses: { bare: [], low: [bonus(traits.pentakill, 3), bonus(traits.trickshot, 2)], high: [bonus(traits.pentakill, 5), bonus(traits.trickshot, 4)] },
+    }),
+    unit("kennen", "DA_Kennen19", "Kennen", 1, "Magic Tank", "tank", [traits.trueDamage, traits.bodyguard], {
+      resource: "None", traitsModeled: ["True Damage", "Bodyguard"],
+      traitBonuses: { bare: [], low: [bonus(traits.trueDamage, 3), bonus(traits.bodyguard, 2)], high: [bonus(traits.trueDamage, 3), bonus(traits.bodyguard, 6)] },
+    }),
+    unit("olaf", "DA_Olaf19", "Olaf", 1, "Attack Tank", "tank", [traits.pentakill, traits.rock], { resource: "None" }),
+    unit("jinx", "DA_Jinx19", "Jinx", 2, "Attack Marksman", "carry", [traits.rock]),
+    unit("yasuo", "DA_Yasuo19", "Yasuo", 3, "Attack Fighter", "fighter", [traits.trueDamage]),
+    unit("jhin", "DA_Jhin19", "Jhin", 4, "Attack Specialist", "carry", [traits.trickshot], { resource: "Ammo" }),
+    unit("akalikda", "DA_Akali19", "Akali", 5, "Attack Assassin", "fighter", [traits.kda], {
+      traitsModeled: ["K/DA"],
+      traitBonuses: { bare: [], low: [bonus(traits.kda, 3)], high: [bonus(traits.kda, 15)] },
+    }),
+    unit("akalitruedamage", "DA_Akali_TrueDamage19", "Akali", 5, "Magic Fighter", "fighter", [traits.trueDamage, traits.freestyle], {
+      traitsModeled: ["True Damage"],
+      traitBonuses: { bare: [], low: [bonus(traits.trueDamage, 3)], high: [bonus(traits.trueDamage, 5)] },
+    }),
+    unit("baronnashor", "DA_BaronNashor19", "Baron Nashor", 7, "Attack Fighter", "fighter", [traits.band]),
+    unit("smeech", "DA_Smeech19", "Smeech", 7, "Attack Specialist", "fighter", [traits.jazz, traits.slayer], {
+      resource: "Time", traitsModeled: ["Jazz", "Slayer"],
+      traitBonuses: { bare: [], low: [bonus(traits.jazz, 2), bonus(traits.slayer, 2)], high: [bonus(traits.jazz, 4), bonus(traits.slayer, 6)] },
+    }),
+    unit("sona", "DA_Sona19", "Sona", 7, "Magic Specialist", "carry", [traits.producer]),
+  ];
+  return {
+    revision: "s19-v1", set: 19, patch: "19.1", items: [], stars: [1, 2, 3],
+    pbe: true, unverified: true, setStart: false, release: "rls-19.1.0.6045507.Set19.Shipping.pbe",
+    verifiedAt: null, verification: null, dataChanges: [],
+    sources: { communitydragon: { missing: "the PBE export has no Set 19 yet (checked 2026-11-30)" } },
+    geometries: { spread: "Spread", clump: "Clumped" },
+    traitContexts: { bare: "No traits", low: "First breakpoint", high: "Highest breakpoint" },
+    tankThreats: [{ key: "mixed", label: "Mixed damage", description: "Mixed." }],
+    objectives: { carry: "Carry objective.", fighter: "Fighter objective.", tank: "Tank objective." },
+    dummy: {
+      count: 6, star: 2, pressureDps: 100,
+      slots: Array.from({ length: 6 }, (_, i) => ({
+        kind: i < 4 ? "tank" : "non-tank", line: i < 4 ? "frontline" : "backline", nearby: i < 4,
+        hp: 1500, armor: 60, mr: 60, ad: 50, as: 0.7, ability: 200, physicalShare: 0.5,
+        manaStart: 0, manaMax: 60, manaPerAttack: 10,
+      })),
+    },
+    traits: Object.values(traits).sort((a, b) => a.name.localeCompare(b.name)),
+    units,
+    ...overrides,
+  };
+}
+
+// The record a PBE build-to-build refresh keeps (tft/update.py data_changes).
+function set19ChangeRecord(overrides = {}) {
+  return {
+    from: { patch: "19.1", release: "rls-19.1.0.6045507.Set19.Shipping.pbe", generated: "2026-11-28T00:37:04Z" },
+    to: { patch: "19.1", release: "rls-19.1.0.6050000.Set19.Shipping.pbe", generated: "2026-11-30T00:37:04Z" },
+    count: 6,
+    fetchedAt: "2026-11-30T18:54:40+00:00",
+    units: {
+      added: [], removed: [],
+      changed: [
+        { api: "DA_Akali_TrueDamage19", name: "Akali", shop: true, changes: [
+          { field: "stats.hp", old: 900, new: 950 },
+          { field: "curve.MagicDamageCalc1", old: [100, 150, 225, 340], new: [110, 165, 250, 375] },
+          { field: "ability", old: "Slashes the target.", new: "Slashes the target. Now with more slashes." },
+          { field: "calc.TFTCalculationAttributes.MagicDamageCalc1", changed: true },
+        ] },
+        { api: "DA_Locke19", name: "Locke", shop: true, changes: [{ field: "stats.hp", old: 1000, new: 1100, pinned: true }] },
+      ],
+    },
+    traits: { added: [], removed: [], changed: [{ api: "DA_KDA19", name: "K/DA", changes: [{ field: "curve.SongAS", old: [[1, 0.2]], new: [[1, 0.25]] }] }] },
+    items: { added: [{ api: "DA_NewItem", name: "New Item" }], removed: [], changed: [] },
+    ...overrides,
+  };
+}
+
+async function runSet19StandingSuite() {
+  function harness(meta, status = null) {
+    const base = loadDashboard({ initialHash: "#tab=tft" });
+    const { context } = base;
+    context.state.view = "tft";
+    context.tstate.meta = meta;
+    context.tstate.status = status;
+    return { base, context, el: id => base.element(id) };
+  }
+  const original = "MetaTFT game definitions with Riot patch corrections; CommunityDragon supplies asset references and timings.";
+
+  // PBE: the badge, its release on hover, the detail line and the change list.
+  {
+    const meta = set19Meta({ dataChanges: [set19ChangeRecord({ count: 1, to: { patch: "19.1", release: "older" } }), set19ChangeRecord()],
+      release: "rls-19.1.0.6050000.Set19.Shipping.pbe" });
+    const h = harness(meta);
+    h.context.renderTftMeta();
+    const badge = h.el("tft-standing");
+    assert.equal(badge.hidden, false, "PBE data is labeled");
+    assert.equal(badge.textContent, "PBE data, unverified");
+    assert.equal(badge.dataset.state, "pbe");
+    assert(badge.title.includes("no patch notes") && badge.title.includes("rls-19.1.0.6050000.Set19.Shipping.pbe"), "The release is on hover");
+    assert.equal(h.el("tft-set-label").textContent, "Set 19 · Patch 19.1");
+    assert.equal(h.el("tft-set-label").title, "", "Nothing was checked, so no check is claimed");
+    assert.equal(h.el("tft-standing-note").hidden, false);
+    assert.equal(h.el("tft-standing-note").dataset.state, "pbe");
+    assert(h.el("tft-standing-detail").textContent.includes("Game data release rls-19.1.0.6050000.Set19.Shipping.pbe."));
+    const changes = h.el("tft-data-changes");
+    assert.equal(changes.hidden, false);
+    assert.equal(changes.open, false, "The change list starts collapsed");
+    assert.equal(h.el("tft-data-changes-summary").textContent, "Changed since the previous PBE build (6 changes)", "Only the latest record shows");
+    assert.equal(h.el("tft-data-changes-builds").textContent,
+      "Game data release rls-19.1.0.6045507.Set19.Shipping.pbe → rls-19.1.0.6050000.Set19.Shipping.pbe. Fetched 2026-11-30.");
+    const items = h.el("tft-data-changes-list").children;
+    assert.deepEqual(items.map(li => li.textContent), [
+      "Akali (True Damage): hp 900 → 950 · MagicDamageCalc1 100/150/225/340 → 110/165/250/375 · ability text changed · MagicDamageCalc1 formula changed",
+      "Locke: hp 1000 → 1100 (overridden by a hand correction)",
+      "K/DA: SongAS 1:0.2 → 1:0.25",
+      "Items added: New Item",
+    ]);
+    assert(items[0].title.includes("Now with more slashes"), "Text changes show both sides on hover");
+    assert(!/undefined|NaN|\[object/.test(h.el("tft-standing-note").textContent));
+
+    // A record of an earlier build is not presented as the current change.
+    meta.release = "rls-19.1.0.6060000.Set19.Shipping.pbe";
+    h.context.renderTftStanding();
+    assert.equal(h.el("tft-data-changes-summary").textContent, "Latest recorded change, from an earlier build (6 changes)");
+    // A long record stays compact.
+    const many = set19ChangeRecord({ count: 50, units: { added: [], removed: [], changed: Array.from({ length: 45 }, (_, i) => ({
+      api: `DA_Unit${i}`, name: `Unit ${i}`, changes: [{ field: "stats.hp", old: i, new: i + 1 }] })) } });
+    meta.dataChanges = [many];
+    h.context.renderTftStanding();
+    assert.equal(h.el("tft-data-changes-list").children.length, 41);
+    assert.equal(h.el("tft-data-changes-list").children.at(-1).textContent, "and 7 more", "45 champions, a trait and an item");
+    // No record: no list.
+    meta.dataChanges = [];
+    h.context.renderTftStanding();
+    assert.equal(h.el("tft-data-changes").hidden, true);
+    assert.equal(h.el("tft-standing-note").hidden, false);
+  }
+
+  // Set start: the launch notes, a verified hover that names the missing source.
+  {
+    const meta = set19Meta({ pbe: false, unverified: false, setStart: true, patch: "19.1b", verifiedAt: "2026-12-02T18:00:00+00:00",
+      release: "rls-19.1.0.6100000.Set19.Shipping.pbe",
+      dataChanges: [set19ChangeRecord({ to: { patch: "19.1b", release: "rls-19.1.0.6100000.Set19.Shipping.pbe" } })] });
+    const h = harness(meta);
+    h.context.renderTftMeta();
+    assert.equal(h.el("tft-standing").textContent, "Set start (19.1 launch notes)");
+    assert.equal(h.el("tft-standing").dataset.state, "set-start");
+    assert(h.el("tft-standing").title.includes("first Riot patch notes") && h.el("tft-standing").title.includes("6100000"));
+    assert(h.el("tft-set-label").title.includes("Patch-note checks passed"));
+    assert(h.el("tft-set-label").title.endsWith("CommunityDragon has no export for this set."), "No claim about a source the set lacks");
+    assert(!h.el("tft-set-label").title.includes("timings"));
+    assert.equal(h.el("tft-data-changes-summary").textContent, "Changed since the PBE data (6 changes)");
+  }
+
+  // Ordinary audited patch (Set 18 today): nothing extra, the hover unchanged.
+  {
+    const meta = set19Meta({ set: 18, patch: "18.4b", pbe: false, unverified: false, setStart: false,
+      release: "rls-18.4.0.5637330.Set18FullPC.Shipping.pbe", verifiedAt: "2026-10-20T12:42:03+00:00",
+      sources: { communitydragon: { url: "https://raw.communitydragon.org/latest/cdragon/tft/en_us.json" } },
+      dataChanges: [set19ChangeRecord()] });
+    const h = harness(meta);
+    h.context.renderTftMeta();
+    assert.equal(h.el("tft-standing").hidden, true, "An audited patch gets no label");
+    assert.equal(h.el("tft-standing-note").hidden, true, "and no change list");
+    assert.equal(h.el("tft-set-label").textContent, "Set 18 · Patch 18.4b");
+    assert(h.el("tft-set-label").title.endsWith(original), "Set 18's hover text is unchanged");
+    // Payloads from before the labels existed say nothing either.
+    for (const key of ["pbe", "unverified", "setStart", "release", "dataChanges"]) delete meta[key];
+    h.context.renderTftMeta();
+    assert.equal(h.el("tft-standing").hidden, true);
+  }
+
+  // Before meta loads (Trait flex, Early comps), the heartbeat's publication stands in.
+  {
+    const published = { set: 19, patch: "19.1", pbe: true, unverified: true, setStart: false, release: "rls-19.1.0.6045507.Set19.Shipping.pbe" };
+    const h = harness(null, { refresh: { status: "ok", checkedAt: new Date().toISOString(), published } });
+    h.context.renderTftRefresh();
+    assert.equal(h.el("tft-standing").hidden, false);
+    assert.equal(h.el("tft-standing").textContent, "PBE data, unverified");
+    assert.equal(h.el("tft-data-changes").hidden, true, "The change record lives in meta.json only");
+  }
+
+  // Data tab: the refresh job row says what the dashboard serves.
+  {
+    const base = loadDashboard({ initialHash: "#tab=data" });
+    const { context } = base;
+    const now = new Date().toISOString();
+    const job = (file, extra) => ({ name: file, file: `web/ops/${file}`, runs: "every 6h", desc: "desc", lastRun: now, lastExit: 0, ...extra });
+    const jobs = [
+      job("refresh-tft.sh", { status: "ok", checkedAt: now, set: 19, message: "Patch 19.1 is ready.",
+        published: { set: 19, patch: "19.1", pbe: true, unverified: true, setStart: false, release: "rls-19.1.0.6045507.Set19.Shipping.pbe" } }),
+      job("refresh-tft-start.sh", { status: "ok", checkedAt: now, set: 19,
+        published: { set: 19, patch: "19.1", pbe: false, unverified: false, setStart: true, release: "rls-19.1.0.6100000.Set19.Shipping.pbe" } }),
+      job("refresh-tft-audited.sh", { status: "ok", checkedAt: now, set: 19,
+        published: { set: 19, patch: "19.2", pbe: false, unverified: false, setStart: false, release: "r" } }),
+      job("refresh-tft-flip.sh", { status: "needs-review", checkedAt: now, set: 19, message: "Stub drivers.",
+        published: { set: 18, patch: "18.4b", pbe: false, unverified: false, setStart: false, release: "r18" } }),
+      job("refresh-items.sh", {}),
+    ];
+    base.setResponder(async url => {
+      assert.equal(url, "api/meta.json");
+      return { tiers: [], inventory: [], services: [], jobs };
+    });
+    await context.loadInventory();
+    const status = base.queryAll("#jobs tbody tr").map(row => row.children[2]);
+    const line = td => td.querySelector(".job-standing");
+    assert.equal(line(status[0]).textContent, "Serving Set 19 · 19.1: PBE data, unverified.");
+    assert(line(status[0]).title.includes("rls-19.1.0.6045507.Set19.Shipping.pbe"), "The release is on hover");
+    assert(status[0].textContent.startsWith("ok"), "The run's own status stays first");
+    assert.equal(line(status[1]).textContent, "Serving Set 19 · 19.1: Set start (19.1 launch notes).");
+    assert.equal(line(status[2]), null, "An audited patch adds nothing");
+    assert.equal(line(status[3]).textContent, "Serving Set 18 · 18.4b until Set 19 first publishes.");
+    assert.equal(line(status[4]), null);
+    assert.equal(status[4].textContent, "ok, ran just now");
+  }
+
+  // The real bootstrap renders the label from meta.json, as a static bake would.
+  {
+    const meta = set19Meta();
+    const h = loadDashboard({
+      initialHash: "#tab=tft",
+      api: async url => {
+        if (url === "api/meta.json") return { tiers: ["fixture"], defaultTier: "fixture", platforms: [], inventory: [] };
+        if (url.startsWith("api/rows/")) return { patches: ["15.1"], rows: [], totalGames: 0 };
+        if (url === "api/tft/meta.json") return meta;
+        if (url === "api/tft/status.json") return { revision: "s19-v1", patch: "19.1", refresh: {} };
+        return { pending: true };
+      },
+    });
+    await h.context.init();
+    await until(() => !h.context.tstate.opening, "Set 19 TFT bootstrap settles");
+    assert.equal(h.element("tft-standing").textContent, "PBE data, unverified");
+    assert.equal(h.element("tft-refresh").hidden, true, "A static bake has no heartbeat");
+  }
+
+  ++passedSuites;
+}
+
+async function runSet19BuildsUiSuite() {
+  function harness(meta = set19Meta(), cells = {}) {
+    const requests = [];
+    const base = loadDashboard({
+      initialHash: "#tab=tft",
+      api: async url => {
+        requests.push(url);
+        if (url in cells) return structuredClone(cells[url]);
+        return { pending: true };
+      },
+    });
+    const { context } = base;
+    context.META = { tiers: ["fixture"], defaultTier: "fixture", platforms: [] };
+    context.state.view = "tft";
+    context.state.tier = "fixture";
+    context.tstate.meta = meta;
+    context.renderTftMeta();
+    return { base, context, meta, requests, el: id => base.element(id), queryAll: sel => base.queryAll(sel) };
+  }
+  const row = (rank, extra = {}) => ({
+    rank, items: ["Infinity Edge", "Giant Slayer", "Bloodthirster"], itemApis: ["ie", "gs", "bt"],
+    ad: 120, ap: 0, attackSpeed: 1.1, crit: 45, killTime: 14.25, total: 9000, dps: 600, casts: 3, attacks: 30,
+    breakdown: { auto: 6000, ability: 3000 }, left: [0, 0, 0, 0, 0, 0],
+    // what a fighter's row adds (its dummies hit back)
+    aliveTime: 30, died: false, hp: 2000, hpLeft: 900, armor: 60, mr: 60, absorbed: 3000, taken: 2000,
+    shielded: 300, healed: 200, denied: 0, ...extra,
+  });
+  const tankRow = (rank, extra = {}) => row(rank, {
+    killTime: null, left: [1500, 1500, 1500, 1500, 1500, 1500], aliveTime: 60, survivalCapped: true, died: false,
+    hp: 2400, hpLeft: 300, armor: 80, mr: 80, physicalEhp: 4000, magicEhp: 4000, healed: 900, shielded: 400,
+    absorbed: 9000, taken: 6000, denied: 0, pressure: true, ...extra,
+  });
+  function cell(meta, slug, key, rows, scenario = {}) {
+    const unit = meta.units.find(u => u.slug === slug);
+    return {
+      [`api/tft/${slug}/${key}.json`]: {
+        unit: slug, unitApi: unit.api, unitName: unit.name, objective: unit.objective, role: unit.role,
+        set: meta.set, patch: meta.patch, buildsEvaluated: 680, computeSeconds: 2, computedAt: null,
+        scenario: { key, star: Number(key[1]), geometry: "clump", traits: key.split("-")[2], duration: unit.duration,
+          traitsActive: [], traitsUnmodeled: [], notes: [], dummy: meta.dummy, ...scenario },
+        rows,
+      },
+    };
+  }
+  const columns = h => h.base.query("#ttbl thead tr").children.map(th => th.textContent);
+  const open = async (h, slug, star = 2, traits = "low") => {
+    Object.assign(h.context.tstate, { unit: slug, star, traits, geo: "clump", sel: 0 });
+    await h.context.loadTftScenario();
+  };
+
+  // Cost 7 in every cost filter and colour; stars from each unit.
+  {
+    const h = harness();
+    const c = h.context;
+    assert.deepEqual(h.queryAll("#tft-cost-seg button").map(b => b.dataset.key), ["1", "2", "3", "4", "5", "7"]);
+    assert.equal(String(h.queryAll("#tft-cost-seg button").at(-1).dataset.cost), "7");
+    assert.equal(h.queryAll("#tft-cost-seg button").at(-1).textContent, "7 cost");
+    assert(STYLES_CSS.includes('#view-tft [data-cost="7"]'), "Cost 7 has a colour");
+    assert.deepEqual(h.el("tft-board-cost").children.map(o => o.value), ["all", "1", "2", "3", "4", "5", "7"]);
+    c.tstate.cost = "7";
+    c.renderTftUnits();
+    const group = h.base.query("#tft-unit-seg .tft-cost-group");
+    assert.equal(String(group.dataset.cost), "7");
+    assert.equal(group.querySelector("h3").textContent, "7 cost");
+    assert.deepEqual(h.queryAll("#tft-unit-seg .tft-unit").map(b => b.dataset.key), ["baronnashor", "smeech", "sona"]);
+    c.tstate.unit = "baronnashor";
+    c.tstate.star = 3;
+    c.renderTftStars();
+    assert.deepEqual(h.queryAll("#tft-star-seg button").map(b => b.dataset.key), ["1", "2"], "7-costs are simulated at 1 and 2 stars");
+    assert.equal(c.tstate.star, 2, "A 3★ request falls back to a simulated star");
+    assert.equal(h.el("tft-star-hint").textContent, "Builds available at one and two stars.");
+    c.tstate.unit = "gnar";
+    c.renderTftStars();
+    assert.deepEqual(h.queryAll("#tft-star-seg button").map(b => b.dataset.key), ["1", "2", "3"]);
+
+    // Leaderboard star hints and the methodology come from the units' stars.
+    const hint = star => { c.tboard.star = star; c.renderTftLeaderboard(); return h.el("tft-board-star-hint").textContent; };
+    assert.equal(hint("best"), "3★ for 1–3 costs · 2★ for 4, 5 and 7 costs.");
+    assert.equal(hint("s3"), "Only 1–3 cost champions are included at 3★.");
+    assert.equal(hint("s2"), "Every champion at 2★.");
+    assert.equal(h.el("tft-board-star-method").textContent,
+      "Best available uses 3★ for 1–3 costs and 2★ for 4, 5 and 7 costs. The 3★ board only includes 1–3 costs.");
+    assert.deepEqual(h.queryAll("#tft-board-star-seg button").map(b => b.dataset.key), ["best", "s1", "s2", "s3"]);
+
+    // Set 18's costs reproduce its original wording exactly.
+    const set18 = harness(set19Meta({ set: 18, units: set19Meta().units.filter(u => u.cost <= 5) }));
+    set18.context.tboard.star = "best";
+    set18.context.renderTftLeaderboard();
+    assert.equal(set18.el("tft-board-star-hint").textContent, "3★ for 1–3 costs · 2★ for 4–5 costs.");
+    const htmlMethod = INDEX_HTML.match(/id="tft-board-star-method">([^<]*)</)[1];
+    assert.equal(set18.el("tft-board-star-method").textContent, htmlMethod, "Set 18 keeps the published methodology text");
+    assert.equal(htmlMethod, "Best available uses 3★ for 1–3 costs and 2★ for 4–5 costs. The 3★ board only includes 1–3 costs.");
+    assert.equal(c.tftCostList([4]), "4");
+    assert.equal(c.tftCostList([7, 4, 5, 4]), "4, 5 and 7");
+  }
+
+  // The two Akalis are told apart wherever both can appear.
+  {
+    const meta = set19Meta();
+    const key = "s2-clump-low";
+    const h = harness(meta, cell(meta, "akalitruedamage", key, [row(1), row(2, { killTime: 15 })], {
+      traitsActive: [{ trait: "True Damage", breakpoint: 3 }] }));
+    const c = h.context;
+    c.tstate.cost = "5";
+    c.renderTftUnits();
+    const buttons = h.queryAll("#tft-unit-seg .tft-unit");
+    assert.deepEqual(buttons.map(b => b.querySelector(".tft-unit-name").textContent), ["Akali (K/DA)", "Akali (True Damage)"]);
+    assert(buttons[1].attributes["aria-label"].startsWith("Akali (True Damage), 5 cost, Magic Fighter."));
+    assert.equal(c.tftUnitName(meta.units.find(u => u.slug === "gnar")), "Gnar", "A unique name is left alone");
+    assert.equal(c.tftChampionTooltip(meta.units.find(u => u.slug === "akalikda"))[0].querySelector("strong").textContent, "Akali (K/DA)");
+    await open(h, "akalitruedamage");
+    assert.equal(h.el("tft-selected-name").textContent, "Akali (True Damage)");
+    assert(h.el("tft-title").textContent.startsWith("Akali (True Damage): 2★ builds"));
+    assert(h.el("tft-desc").textContent.includes("Akali (True Damage) at 2★ · Magic Fighter."));
+    assert(h.base.query("#tft-formation-diagram").textContent.includes("Akali (True Damage)"), "The diagram labels the unit");
+    // Twins that share every trait fall back to their roles.
+    const twins = set19Meta();
+    twins.units.find(u => u.slug === "akalikda").traits = ["True Damage", "Freestyle"];
+    c.tstate.meta = twins;
+    assert.equal(c.tftUnitName(twins.units.find(u => u.slug === "akalikda")), "Akali (Attack Assassin)");
+    c.tstate.meta = meta;
+
+    // Leaderboard rows carry the same names.
+    const lrow = (unit, rank) => ({ unit, unitName: "Akali", unitApi: unit, star: 2, cost: 5, scenario: "s2-clump-low", rank,
+      objective: "fighter", items: ["One", "Two", "Three"], itemApis: ["one", "two", "three"],
+      performance: { killTime: 10 + rank, total: 9000, dps: 600 } });
+    Object.assign(c.tboard, { mode: "damage", star: "s2", traits: "low", role: "all", cost: "all", search: "", loading: false, error: null,
+      data: { revision: "s19-v1", selection: { key: "s2-clump-low-mixed" }, complete: true, readyCount: 2, expectedCount: 2,
+        damage: [lrow("akalikda", 1), lrow("akalitruedamage", 2)], tanks: [] } });
+    c.renderTftLeaderboard();
+    const champions = h.queryAll("#tft-board-table tbody .tft-board-champion");
+    assert.deepEqual(champions.map(b => b.querySelector(".tft-unit-name").textContent), ["Akali (K/DA)", "Akali (True Damage)"]);
+    assert(champions[0].attributes["aria-label"].startsWith("Akali (K/DA), 2 stars, 5 cost."));
+    // K/DA counts star levels on the leaderboard too.
+    const kda = h.base.query('#tft-board-table tbody .tft-board-trait[data-trait="DA_KDA19"]');
+    assert.equal(kda.children[1].textContent, "3/5★ K/DA");
+    // Baron's kit trait reads as his unique tier, not as unmodeled.
+    c.tboard.data.damage.push({ ...lrow("baronnashor", 3), unitName: "Baron Nashor", cost: 7 });
+    c.renderTftLeaderboard();
+    const band = h.base.query('#tft-board-table tbody .tft-board-trait[data-trait="DA_BaronNashor19_UniqueTrait"]');
+    assert.equal(band.dataset.tier, "unique");
+    assert.equal(band.querySelector(".tft-board-trait-tier").textContent, "Unique");
+    assert(band.attributes["aria-label"].includes("Part of the kit"));
+    assert.equal(String(h.base.query('#tft-board-table tbody tr[data-unit="baronnashor"]').dataset.cost), "7");
+  }
+
+  // Kit traits and star-counted traits in chips, tooltips and fight details.
+  {
+    const meta = set19Meta();
+    const h = harness(meta, {
+      ...cell(meta, "baronnashor", "s2-clump-bare", [row(1)]),
+      ...cell(meta, "akalikda", "s2-clump-low", [row(1)], { traitsActive: [{ trait: "K/DA", breakpoint: 3 }] }),
+    });
+    const c = h.context;
+    const chips = () => h.queryAll("#tft-selected-traits .tft-trait-chip");
+    const text = nodes => nodes.map(node => node.textContent).join(" ");
+    await open(h, "baronnashor", 2, "bare");
+    const [band] = chips();
+    assert.equal(band.querySelector("small").textContent, "part of the kit");
+    assert.equal(band.dataset.active, "true", "A kit trait is in effect in every fight");
+    const baron = meta.units.find(u => u.slug === "baronnashor");
+    const bandTrait = meta.traits.find(t => t.name === "One Monster Band");
+    const tooltip = text(c.tftTraitTooltip(baron, bandTrait, "bare"));
+    assert(tooltip.includes("Part of this champion’s kit: its own driver models it in every fight, whatever the trait setting."));
+    assert(!/not included|Not modeled|No bonus applied|Breakpoints/.test(tooltip), "No unmodeled or breakpoint wording for a kit trait");
+    assert.equal(c.tftTraitStatus(baron, bandTrait, "high").label, "Part of the kit");
+    assert(h.el("tft-desc").textContent.includes("Trait bonuses applied: none."));
+    assert(h.el("tft-desc").textContent.includes("Part of the kit, modeled by its driver in every fight: One Monster Band."));
+    assert(text(c.tftChampionTooltip(baron)).includes("One Monster Bandpart of the kit"));
+
+    // Akali (True Damage): one counted trait, one kit trait.
+    const akali = meta.units.find(u => u.slug === "akalitruedamage");
+    c.tstate.traits = "low";
+    c.renderTftSelected(akali);
+    assert.deepEqual(chips().map(chip => chip.querySelector("small").textContent), ["3 active", "part of the kit"]);
+
+    // K/DA counts its members' star levels.
+    await open(h, "akalikda", 2, "low");
+    assert.equal(chips()[0].querySelector("small").textContent, "3★ active");
+    const kdaUnit = meta.units.find(u => u.slug === "akalikda");
+    const kda = meta.traits.find(t => t.name === "K/DA");
+    const nodes = c.tftTraitTooltip(kdaUnit, kda, "low");
+    const kdaText = text(nodes);
+    assert(kdaText.includes("Breakpoints · total star levels needed"));
+    assert(kdaText.includes("Applied in this fight: K/DA at 3★"));
+    assert(kdaText.includes("Count = the members’ total star levels / next breakpoint"));
+    assert(!kdaText.includes("units needed") && !kdaText.includes("simulated units"));
+    const levels = nodes.find(node => node.className === "tft-breakpoints").children;
+    assert.deepEqual(levels.map(level => level.textContent).slice(0, 2), ["3★ · Bronze", "5★ · Silver"]);
+    assert.equal(levels[0].title, "3 star levels · Bronze");
+    assert.equal(c.tftTraitStatus(kdaUnit, kda, "high").label, "15/21★ · Gold");
+    assert(h.el("tft-desc").textContent.includes("Trait bonuses applied: K/DA 3★."));
+    assert(text(c.tftChampionTooltip(kdaUnit)).includes("3★ / 5★ / 7★"));
+    // A unit-counted trait keeps its wording.
+    const gnar = meta.units.find(u => u.slug === "gnar");
+    const pentakill = meta.traits.find(t => t.name === "Pentakill");
+    const pentakillText = text(c.tftTraitTooltip(gnar, pentakill, "low"));
+    assert(pentakillText.includes("Breakpoints · units needed") && pentakillText.includes("Applied in this fight: 3 Pentakill"));
+  }
+
+  // Units without a mana bar: no Casts column for no-cast kits, timer wording for Time.
+  {
+    const meta = set19Meta();
+    const h = harness(meta, {
+      ...cell(meta, "gnar", "s2-clump-low", [row(1, { casts: 0 }), row(2, { casts: 0 })]),
+      ...cell(meta, "kennen", "s2-clump-low", [tankRow(1, { casts: 0 })]),
+      ...cell(meta, "smeech", "s2-clump-low", [row(1, { casts: 7, pressure: true, aliveTime: 30, died: false, hp: 2000, hpLeft: 900,
+        armor: 60, mr: 60, absorbed: 3000, taken: 2000, shielded: 300, healed: 200, denied: 0 })]),
+      ...cell(meta, "akalikda", "s2-clump-low", [row(1, { casts: 4 })]),
+    });
+    const c = h.context;
+    h.el("tft-show-stats").checked = true;
+    await open(h, "gnar");
+    assert(!columns(h).includes("Casts"), "Gnar has no cast to count");
+    assert(columns(h).includes("Attacks"));
+    assert(h.el("tbd-hint").textContent.includes("30 attacks · no cast (Ammo, no mana bar)"));
+    assert(!h.el("tbd-hint").textContent.includes("0 casts"));
+    assert(h.el("tft-selected-meta").textContent.endsWith("· Ammo, no mana"));
+    const gnar = meta.units.find(u => u.slug === "gnar");
+    assert(c.tftChampionTooltip(gnar).map(n => n.textContent).includes("No mana bar: its ability comes with its attacks (Ammo)."));
+
+    h.el("tft-show-stats").checked = false;
+    await open(h, "kennen");
+    assert(!columns(h).includes("Casts"), "The tank table drops Casts for a manaless kit");
+    assert(h.el("tbd-hint").textContent.includes("shields · no cast (no mana bar) ·"));
+    assert(h.el("tft-selected-meta").textContent.endsWith("· No mana"));
+
+    h.el("tft-show-stats").checked = true;
+    await open(h, "smeech");
+    const castsHeader = h.base.query("#ttbl thead tr").children.find(th => th.textContent === "Casts");
+    assert(castsHeader, "Smeech casts on his timer");
+    assert.equal(castsHeader.title, "No mana bar: it casts on a timer (Time).");
+    assert(h.el("tbd-hint").textContent.includes("7 casts on its timer"));
+    assert(h.el("tft-selected-meta").textContent.endsWith("· Casts on a timer"));
+
+    await open(h, "akalikda");
+    const manaHeader = h.base.query("#ttbl thead tr").children.find(th => th.textContent === "Casts");
+    assert(manaHeader && !manaHeader.title, "A mana unit keeps the plain Casts column");
+    assert(h.el("tbd-hint").textContent.includes("30 attacks · 4 casts"));
+    assert(!h.el("tft-selected-meta").textContent.includes("mana"));
+    c.renderTftBreakdown({ ...c.tstate.data.rows[0], casts: 1 });
+    assert(h.el("tbd-hint").textContent.includes("30 attacks · 1 cast ·"), "One cast is singular in Set 19");
+
+    // Set 18 keeps its published wording for the same kind of unit.
+    const set18 = set19Meta({ set: 18 });
+    const h18 = harness(set18, cell(set18, "gnar", "s2-clump-low", [row(1, { casts: 0 })]));
+    h18.el("tft-show-stats").checked = true;
+    await open(h18, "gnar");
+    assert(columns(h18).includes("Casts"));
+    assert(h18.el("tbd-hint").textContent.includes("30 attacks · 0 casts"));
+    assert.equal(h18.el("tft-selected-meta").textContent, "1 cost · Hybrid Specialist · Gnar ability");
+  }
+
+  // Set 18's Hecarim rule never fires for a Set 19 unit; no Set 18 names in Set 19 text.
+  {
+    const tankDummy = meta => ({ ...meta.dummy, threat: { label: "Mixed damage", dps: 1000, frontlineDps: 300, backlineDps: 700,
+      physicalShare: 0.5, attackInterval: 1, castInterval: 6, backlineAttackShare: 0.7, backlineSpellPhysicalShare: 0.5,
+      frontlineAttackInterval: 1, frontlineCastInterval: 6 }, board: [1, 1, 1, 1, 1, 1], critEv: 1 });
+    const meta = set19Meta();
+    const tank = { ...meta.units.find(u => u.slug === "kennen"), name: "Hecarim" };
+    const h = harness(meta);
+    const c = h.context;
+    c.renderTftFight(tank, { geometry: "clump", duration: 60, threat: "mixed", dummy: tankDummy(meta) }, tankRow(1));
+    const svg = h.base.query("#tft-formation-diagram");
+    assert.equal(svg.children.filter(node => node.tag === "ellipse").length, 0, "No nearest-three marks in Set 19");
+    const prose = ["tft-formation-caption", "tft-targeting-note", "tft-dummy-intro"].map(id => h.el(id).textContent).join(" ") + svg.textContent;
+    assert(!prose.includes("three nearest") && !prose.includes("first 3 enemies"));
+
+    const set18 = set19Meta({ set: 18 });
+    const h18 = harness(set18);
+    h18.context.renderTftFight({ ...tank }, { geometry: "clump", duration: 60, threat: "mixed", dummy: tankDummy(set18) }, tankRow(1));
+    assert.equal(h18.base.query("#tft-formation-diagram").children.filter(node => node.tag === "ellipse").length, 3,
+      "Set 18's Hecarim keeps his marks");
+
+    // Every Set 19 champion's builds render without Set 18 names or mechanics.
+    const cells = {};
+    for (const unit of meta.units) Object.assign(cells, cell(meta, unit.slug, unit.objective === "tank" ? "s2-clump-low" : "s2-clump-low",
+      [unit.objective === "tank" ? tankRow(1) : row(1)]));
+    const all = harness(meta, cells);
+    for (const unit of meta.units) {
+      await open(all, unit.slug);
+      const shown = ["tft-title", "tft-selected-name", "tft-selected-meta", "tft-desc", "tbd-hint", "tft-formation-caption",
+        "tft-targeting-note", "tft-dummy-intro", "tft-star-hint"].map(id => all.el(id).textContent).join(" ");
+      assert(!/Hecarim|Wisp|Set 18|undefined|NaN/.test(shown), `${unit.slug}: ${shown}`);
+    }
+  }
+
+  ++passedSuites;
+}
+
+// ============================================================================
+// 13. Set 19 Early Comps: slugs, unique traits, K/DA star levels, two-slot champions
+// ============================================================================
+
+async function runSet19EarlyUiSuite() {
+  const unit = (slug, name, cost, extra = {}) => ({
+    api: `DA_${slug}`, slug, name, cost, star: 1, icon: "/unit.png", frontline: false, role: "Magic Caster",
+    objective: "carry", kind: "Caster", traitApis: [], dps: 40, damage: 800, aliveTime: 12, ...extra,
+  });
+  const tank = { frontline: true, role: "Magic Tank", objective: "tank", kind: "Tank" };
+  // Two champions named Akali, told apart by slug (Set 19's are 5-costs; the
+  // early browser is generic).
+  const rosters = {
+    4: [unit("lillia", "Lillia", 1, { ...tank, traitApis: ["DA_KDA19", "DA_Bodyguard19"] }),
+        unit("neeko", "Neeko", 1, { traitApis: ["DA_KDA19"] }),
+        unit("gragas", "Gragas", 2, { ...tank, traitApis: ["DA_KDA19"] }),
+        unit("akalikda", "Akali", 1, { traitApis: ["DA_KDA19"] })],
+    5: [unit("lillia", "Lillia", 1, { ...tank, traitApis: ["DA_KDA19", "DA_Bodyguard19"] }),
+        unit("neeko", "Neeko", 1, { traitApis: ["DA_KDA19"] }),
+        unit("gragas", "Gragas", 2, { ...tank, traitApis: ["DA_KDA19"] }),
+        unit("akalitruedamage", "Akali", 2, { traitApis: ["DA_TrueDamage19"] }),
+        unit("amumu", "Amumu", 3, { ...tank, traitApis: ["DA_Amumu19_UniqueTrait"] })],
+  };
+  const traits = level => [
+    { api: "DA_Amumu19_UniqueTrait", name: "Emo", icon: "/trait.png", count: 1, active: level === 5, breakpoint: level === 5 ? 1 : null,
+      levels: [1], modeled: true, scored: false, coverage: level === 5 ? "partial" : "supported",
+      coverageNotes: level === 5 ? ["Amumu is taken to start combat with no adjacent allies"] : [] },
+    { api: "DA_Bodyguard19", name: "Bodyguard", icon: "/trait.png", count: 1, active: false, breakpoint: null, levels: [2, 4, 6], modeled: true, coverage: "supported", coverageNotes: [] },
+    { api: "DA_KDA19", name: "K/DA", icon: "/trait.png", count: level === 4 ? 4 : 3, countBy: "stars", questLevels: [21], active: true, breakpoint: 3,
+      levels: [3, 5, 7, 10, 13, 15, 21], modeled: true, coverage: "partial", coverageNotes: ["counts its members' star levels"] },
+  ];
+  const reference = level => ({ opponentCount: 1, encounterCount: 2, initiatives: [0, 1], laneOffsets: [0],
+    boards: [{ id: `ref-${level}`, label: "Neeko · K/DA", units: rosters[level].map(u => ({ ...u, lane: 3, frontline: u.frontline })), traits: traits(level) }] });
+  const board = (id, level) => ({
+    id, rank: 1, level, boardSlots: level, slotsUsed: level, unitCount: level,
+    mainCarry: "neeko", mainTank: "lillia", purchaseGold: rosters[level].reduce((sum, u) => sum + u.cost, 0), itemCount: 0,
+    threeCostCount: rosters[level].filter(u => u.cost === 3).length, activeTraitCount: 1, units: rosters[level], traits: traits(level),
+    metrics: { benchmarkWins: 1, benchmarkCount: 2, benchmarkWinRate: 0.5, benchmarkScore: 50, benchmarkLosses: 1, benchmarkDraws: 0,
+               benchmarkTimeouts: 0, damageDps: 100, frontlineTime: 10, hpMargin: 0, clearTime: 20 },
+    matchups: [0, 1].map(initiative => ({ key: `${id}-${initiative}`, label: "Neeko · K/DA", opponentId: `ref-${level}`, initiative, laneOffset: 0,
+      roster: plain(rosters[level]), outcome: initiative ? "loss" : "win", duration: 20, allyHpFraction: 0.3, enemyHpFraction: 0.3 })),
+  });
+  const fixture = () => ({
+    schema: "tft-early-comps-v1", complete: true, evaluationModel: "stage-two-reference-fights-v1", revision: "early-19",
+    baselineRevision: "baseline-19", publicationRevision: "site-19", set: 19, patch: "19.1", stage: 2, starAssumption: "All units at 1★",
+    itemCount: 0, limitations: ["Champions locked behind an unlock quest are left out of the search and the reference pool."],
+    search: { description: "Bounded search." }, referencePools: { level4: reference(4), level5: reference(5) },
+    variants: [4, 5].map(level => ({ key: `level${level}`, label: `${level} units`, level, boardSlots: level,
+      maxThreeCosts: level === 5 ? 1 : 0, boards: [board(`early-${level}`, level)] })),
+  });
+
+  const base = loadDashboard({ api: async () => fixture() });
+  const ctx = base.context;
+  ctx.META = { tiers: ["fixture"], defaultTier: "fixture", platforms: [] };
+  ctx.state.view = "tft"; ctx.state.tier = "fixture";
+  Object.assign(ctx.tstate, { mode: "early", meta: null, status: null, unit: "unused", star: 3, geo: "clump", traits: "bare", threat: "mixed" });
+  ctx.scheduleTftStatus = () => {};
+
+  // Unique traits are active but are not counted among a board's active traits.
+  assert.equal(ctx.tftEarlyCatalog(fixture()).set, 19);
+  const overcounted = fixture();
+  overcounted.variants[1].boards[0].activeTraitCount = 2;
+  assert.throws(() => ctx.tftEarlyCatalog(overcounted), undefined, "A unique trait is not a counted active trait");
+
+  ctx.restoreTftEarlyHash({ elevel: "5" });
+  assert.equal(await ctx.loadTftEarly(), true);
+  const options = base.element("tft-early-unit").querySelectorAll("option").map(option => option.value);
+  assert(options.includes("akalitruedamage") && options.includes("lillia"), "Champions are filtered by slug");
+  const summary = base.query("#tft-early-table tbody").querySelector(".tft-early-summary");
+  await summary.querySelector(".tft-flex-open").fire("click");
+  const card = ctx.tearly.cards.get("early-5");
+  const chips = card.querySelectorAll(".tft-comp-trait");
+  const label = chip => chip.children[chip.children.length - 1].textContent;
+  assert.deepEqual(chips.map(chip => chip.dataset.trait), ["DA_KDA19", "DA_Amumu19_UniqueTrait"], "Shared traits first, unique traits after");
+  assert.equal(label(chips[0]), "3★ K/DA · Partial");
+  assert.equal(chips[0].dataset.countBy, "stars");
+  assert.match(chips[0].attributes["aria-label"], /^K\/DA: 3 star levels, breakpoint 3\./);
+  assert.equal(label(chips[1]), "Emo (unique) · Partial");
+  assert.equal(chips[1].dataset.unscored, "true");
+  assert.match(chips[1].attributes["aria-label"], /unique trait, active whenever its champion is fielded/);
+  await chips[0].fire("click");
+  assert.match(base.element("tft-tooltip").textContent, /3 star levels · 3 breakpoint active/);
+  assert.match(base.element("tft-tooltip").textContent, /21 star levels: a Prismatic Quest tier/);
+  await chips[1].fire("click");
+  assert.match(base.element("tft-tooltip").textContent, /Unique trait · active whenever its champion is fielded/);
+  assert.match(card.textContent, /1 active traits/);
+  const amumu = card.querySelectorAll(".tft-comp-unit-head").find(head => head.attributes["aria-label"].startsWith("Amumu,"));
+  await amumu.fire("click");
+  assert.match(base.element("tft-tooltip").textContent, /Emo \(unique\)/);
+
+  // A two-slot champion says so (Set 19's Baron Nashor; never on an early board).
+  const baron = ctx.tftEarlyUnit(unit("baronnashor", "Baron Nashor", 7, { ...tank, slotCost: 2 }), board("x", 5));
+  assert.match(baron.textContent, /7 cost · 2 slots/);
+  assert.match(baron.querySelector(".tft-comp-unit-head").attributes["aria-label"], /2 team slots/);
+  assert.equal(ctx.tftEarlyRosterValid([{ ...unit("baronnashor", "Baron Nashor", 3), slotCost: 2 }], 1), false,
+    "Early boards keep one team slot per champion");
+
+  // Set 18's chips read as before.
+  const set18 = ctx.tftEarlyTraits([{ api: "DA_18_Brawler", name: "Brawler", icon: "/t.png", count: 4, active: true, breakpoint: 2, modeled: true, coverage: "supported" }]);
+  const chip = set18.querySelector(".tft-comp-trait");
+  assert.equal(label(chip), "4 Brawler");
+  assert.equal(chip.attributes["aria-label"], "Brawler: 4 units, breakpoint 2. Modeled combat effects contribute to these fights.");
+  assert.equal(chip.dataset.unscored, undefined);
+  const set18Unit = ctx.tftEarlyUnit(unit("akali", "Akali", 1, { traitApis: [] }), board("y", 4));
+  assert.equal(set18Unit.querySelector(".tft-comp-unit-star").textContent, "1★ · 1 cost");
+
+  ++passedSuites;
+}
+
+// ============================================================================
 // Runner
 // ============================================================================
 
@@ -5015,9 +6024,14 @@ async function main() {
   await runEarlyUiSuite();
   await runFlexUiSuite();
   await runNavigationUiSuite();
+  await runSet19FlexWorkerSuite();
+  await runSet19FlexUiSuite();
+  await runSet19StandingSuite();
+  await runSet19BuildsUiSuite();
+  await runSet19EarlyUiSuite();
   const elapsed = (performance.now() - started).toFixed(0);
   console.log(
-    `TFT UI and solver tests passed (${passedSuites} suites: compositions-retirement, flex-gold, flex-lobby-gold, item-ui, damage-ui, early-ui, flex-ui, navigation-ui; ${elapsed} ms).`
+    `TFT UI and solver tests passed (${passedSuites} suites: compositions-retirement, flex-gold, flex-lobby-gold, item-ui, damage-ui, early-ui, flex-ui, navigation-ui, set19-flex-worker, set19-flex-ui, set19-standing, set19-builds-ui, set19-early-ui; ${elapsed} ms).`
   );
 }
 

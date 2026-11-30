@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from web.db import BASE_DIR
-from tft import board as tft_board, sim as tft
+from tft import board as tft_board, flex as tft_flex, sim as tft
 
 
 SCHEMA = "tft-early-comps-v1"
@@ -27,6 +27,12 @@ FINALISTS_PER_CARRY = 6
 RESULTS_PER_CARRY = 4
 WORKERS = min(8, max(1, (os.cpu_count() or 1) // 2))
 STAR_ASSUMPTION = "All units at 1★"
+# Shop tiers a stage-two board draws from: 1 and 2 at level 4, and at most one
+# tier-3 champion at level 5. A champion's tier is the shop tier it rolls in
+# (Trait Flex's reading: its cost, or for Set 19's 7-costs, tier 5), so a
+# champion above tier 3 never appears. Locked champions (Set 19's unlocks)
+# are not in a stage-two shop and are left out.
+MAX_TIER = {4: 2, 5: 3}
 VARIANTS = (
     {"key": "level4", "label": "4 units · 1–2 costs", "level": 4, "boardSlots": 4, "maxThreeCosts": 0},
     {"key": "level5", "label": "5 units · at most one 3-cost", "level": 5, "boardSlots": 5, "maxThreeCosts": 1},
@@ -40,11 +46,29 @@ LIMITATIONS = [
     "Known engine and trait omissions still apply, including Elderwood plants, Sprykin riders and prior Coven/Blackthorn rewards. Missing effects can change actual board strength; each board exposes the resolver's coverage notes.",
     "Purchase gold buys one copy of each champion. It excludes rolling, leveling and contesting.",
 ]
+# Each set's own limitations; a set listed here is one the early model supports.
+SET_LIMITATIONS = {
+    18: LIMITATIONS,
+    19: [
+        *LIMITATIONS[:5],
+        "Champions locked behind an unlock quest are left out of the search and the reference pool: a stage 2 shop does not offer them.",
+        "Known engine and trait omissions still apply, including Beach Pop's instruments, the Illbeats mix, Pentakill's ghouls, the Infernal Idol and unique traits' bonuses for other champions. Missing effects can change actual board strength; each board exposes the resolver's coverage notes.",
+        "K/DA counts its members' star levels; with every champion at 1★ that is one per K/DA champion.",
+        LIMITATIONS[6],
+    ],
+}
+
+
+def limitations(snap):
+    return list(SET_LIMITATIONS[snap.set_no])
 
 
 def _code_hash():
+    # Trait Flex's reviewed rules (slot costs, trait counting, shop tiers and
+    # unlocks) decide which boards are legal, so its source counts too.
     return tft.json_hash([Path(__file__).read_text(),
-                          Path(tft_board.__file__).read_text()])
+                          Path(tft_board.__file__).read_text(),
+                          Path(tft_flex.__file__).read_text()])
 
 
 SOURCE_HASH = _code_hash()
@@ -60,7 +84,7 @@ def pool_path(snap):
 
 def supports(snap):
     """Do not opt tiny publication fixtures or other sets into this model."""
-    return (getattr(snap, "set_no", None) == 18
+    return (getattr(snap, "set_no", None) in SET_LIMITATIONS
             and bool(getattr(snap, "units", None)) and len(snap.units) >= 40
             and hasattr(snap, "traits") and pool_path(snap).is_file())
 
@@ -71,7 +95,12 @@ def revision(snap=None):
                           hashlib.sha256(pool_path(snap).read_bytes()).hexdigest()])
 
 
-def legal_roster(snap, roster, level, max_three=None, *, complete=True):
+def shop_roster(snap):
+    """{api: (shop tier, locked)}: Trait Flex's reading of the shop."""
+    return tft_flex._shop_roster(snap)
+
+
+def legal_roster(snap, roster, level, max_three=None, *, complete=True, shop=None):
     if level not in (4, 5) or max_three not in (None, 0, 1):
         return False
     roster = tuple(roster)
@@ -79,9 +108,11 @@ def legal_roster(snap, roster, level, max_three=None, *, complete=True):
             or len(set(roster)) != len(roster) or len(roster) > level
             or any(api not in snap.units for api in roster)):
         return False
-    costs = Counter(snap.units[api]["cost"] for api in roster)
+    shop = shop_roster(snap) if shop is None else shop
+    tiers = Counter(shop[api][0] for api in roster)
     allowed_three = int(level == 5) if max_three is None else min(max_three, int(level == 5))
-    return (all(cost in (1, 2, 3) for cost in costs) and costs[3] <= allowed_three
+    return (all(tier in (1, 2, 3) for tier in tiers) and tiers[3] <= allowed_three
+            and not any(shop[api][1] for api in roster)
             and (not complete or len(roster) == level)
             and any(snap.units[api]["objective"] in ("tank", "fighter") for api in roster))
 
@@ -90,14 +121,26 @@ def members_for(snap, roster):
     return [{"api": api, "star": 1} for api in sorted(roster)]
 
 
+def unit_keys(snap):
+    """How the reference pool names a champion: its slug (Set 19's two Akalis
+    share a display name, so its pool uses slugs), its API name, or a display
+    name only one champion has (Set 18's pool)."""
+    names = Counter(unit["name"] for unit in snap.units.values())
+    keys = {unit["name"]: api for api, unit in snap.units.items() if names[unit["name"]] == 1}
+    keys.update({api: api for api in snap.units})
+    keys.update({tft.unit_slug(unit): api for api, unit in snap.units.items()})
+    return keys
+
+
 def load_pool(snap):
     data = json.loads(pool_path(snap).read_bytes())
     if (data.get("schema") != "tft-early-reference-v1"
             or data.get("laneOffsets") != [0, 2, 4]
             or not isinstance(data.get("boards"), list) or len(data["boards"]) < 6):
         raise ValueError("invalid early composition reference pool")
-    by_name = {unit["name"]: api for api, unit in snap.units.items()}
+    by_name = unit_keys(snap)
     seen, boards = set(), []
+    shop = shop_roster(snap)
     for row in data["boards"]:
         try:
             roster = tuple(sorted(by_name[name] for name in row["units"]))
@@ -108,13 +151,14 @@ def load_pool(snap):
             raise ValueError("unknown unit in early reference pool") from error
         if (not isinstance(row.get("id"), str) or row["id"] in seen
                 or not isinstance(row.get("label"), str) or type(row.get("screen")) is not bool
-                or not legal_roster(snap, roster, 4) or not legal_roster(snap, (*roster, fifth), 5)
+                or not legal_roster(snap, roster, 4, shop=shop) or not legal_roster(snap, (*roster, fifth), 5, shop=shop)
                 or carry == tank or carry not in roster or tank not in roster
                 or snap.units[carry]["objective"] == "tank"
                 or snap.units[tank]["objective"] not in ("tank", "fighter")):
             raise ValueError("illegal early reference board")
         for size in (4, 5):
-            tft_board.resolve_board_traits(snap, members_for(snap, roster if size == 4 else (*roster, fifth)), alpha)
+            tft_board.resolve_board_traits(snap, members_for(snap, roster if size == 4 else (*roster, fifth)), alpha,
+                                           carry=carry)
         seen.add(row["id"])
         boards.append(dict(row, roster=roster, fifthApi=fifth, carryApi=carry, tankApi=tank, alphaApi=alpha))
     if not 2 <= sum(row["screen"] for row in boards) < len(boards):
@@ -136,12 +180,13 @@ class Combat(tft_board.Evaluator):
         self.stats = Counter()
         self.level = level
         self.references = load_pool(snap)
+        self.shop = shop_roster(snap)
         self._early_encounters, self._scores, self._resolved = {}, {}, {}
         self._reference_boards = []
         for row in self.references["boards"]:
             roster = row["roster"] if level == 4 else tuple(sorted((*row["roster"], row["fifthApi"])))
             members = members_for(snap, roster)
-            resolved = tft_board.resolve_board_traits(snap, members, row["alphaApi"])
+            resolved = tft_board.resolve_board_traits(snap, members, row["alphaApi"], carry=row["carryApi"])
             selected = {api: {"items": (), "alpha": api == row["alphaApi"]} for api in roster}
             actors = self.allies(members, resolved["effects"], selected, row["carryApi"], row["tankApi"])
             public = {"id": row["id"], "label": row["label"], "screen": row["screen"],
@@ -178,6 +223,8 @@ class Combat(tft_board.Evaluator):
         row = {"api": member["api"], "slug": tft.unit_slug(unit), "name": unit["name"],
                "cost": unit["cost"], "star": member["star"], "role": unit["roleName"],
                "objective": unit["objective"], "kind": unit["kind"], "traitApis": list(unit["traitApis"])}
+        if tft_board.unit_slots(member["api"]) != 1:
+            row["slotCost"] = tft_board.unit_slots(member["api"])
         if actor is not None:
             row.update({field: actor[field] for field in ("frontline", "lane", "priority")})
             row.update(kind=actor["spec"]["unit"]["kind"], form=actor["spec"]["unit"].get("form"))
@@ -194,12 +241,14 @@ class Combat(tft_board.Evaluator):
             members = members_for(self.snap, roster)
             counts = Counter(trait for api in roster for trait in self.snap.units[api]["traitApis"])
             alpha_options = [None]
-            if counts[tft_board.RIFTBEAST] >= min(self.snap.traits[tft_board.RIFTBEAST]["levels"]):
+            if (tft_board.RIFTBEAST in self.snap.traits
+                    and counts[tft_board.RIFTBEAST] >= min(self.snap.traits[tft_board.RIFTBEAST]["levels"])):
                 alpha_options = [api for api in sorted(roster) if tft_board.RIFTBEAST in self.snap.units[api]["traitApis"]]
             choices = []
             for alpha in alpha_options:
                 for blessings in tft_board.primal_options(self.snap, members):
-                    resolved = tft_board.resolve_board_traits(self.snap, members, alpha, primal_blessings=blessings)
+                    resolved = tft_board.resolve_board_traits(self.snap, members, alpha, primal_blessings=blessings,
+                                                              carry=carry)
                     selected = {api: {"items": (), "alpha": api == alpha} for api in roster}
                     actors = self.allies(members, resolved["effects"], selected, carry, tank, prepared=True)
                     choices.append({"members": members, "resolved": resolved, "selected": selected,
@@ -214,7 +263,7 @@ class Combat(tft_board.Evaluator):
         candidates = list(candidates)
         answers, todo = {}, []
         for roster, carry, tank in candidates:
-            if (not legal_roster(self.snap, roster, self.level, complete=False)
+            if (not legal_roster(self.snap, roster, self.level, complete=False, shop=self.shop)
                     or carry == tank or carry not in roster or tank not in roster
                     or self.snap.units[carry]["objective"] == "tank"
                     or self.snap.units[tank]["objective"] not in ("tank", "fighter")):
@@ -278,22 +327,29 @@ def board_payload(combat, candidate, result):
             "damageAnchor": tft.unit_slug(snap.units[carry]),
             "purchaseGold": sum(snap.units[api]["cost"] for api in roster),
             "itemCount": 0, "threeCostCount": sum(snap.units[api]["cost"] == 3 for api in roster),
-            "activeTraitCount": sum(trait["active"] for trait in traits), "units": units, "traits": traits,
+            "activeTraitCount": sum(trait["active"] and trait.get("scored", True) for trait in traits), "units": units, "traits": traits,
             "metrics": result["metrics"], "matchups": result["matchups"],
             "alphaHolder": tft.unit_slug(snap.units[config["alpha"]]) if config["alpha"] else None,
             "primalBlessings": config["blessings"], "limitations": config["resolved"]["limitations"]}
 
 
+def search_pool(snap, level, shop=None):
+    """The champions a level's search draws from: open, up to its shop tier."""
+    shop = shop_roster(snap) if shop is None else shop
+    return sorted(api for api, (tier, locked) in shop.items() if tier <= MAX_TIER[level] and not locked)
+
+
 def search(snap, level, *, workers=WORKERS, log=print):
     combat = Combat(snap, level, workers=workers)
-    pool = sorted(api for api, unit in snap.units.items() if unit["cost"] <= (3 if level == 5 else 2))
+    shop = combat.shop
+    pool = search_pool(snap, level, shop)
     carries = [api for api in pool if snap.units[api]["objective"] != "tank"]
     fronts = [api for api in pool if snap.units[api]["objective"] in ("tank", "fighter")]
     finalists, scopes = set(), {}
     for max_three in ((0, 1) if level == 5 else (0,)):
         for ordinal, carry in enumerate(carries, 1):
             seeds = [(tuple(sorted((carry, tank))), carry, tank) for tank in fronts if tank != carry
-                     and legal_roster(snap, (carry, tank), level, max_three, complete=False)]
+                     and legal_roster(snap, (carry, tank), level, max_three, complete=False, shop=shop)]
             if not seeds:
                 continue
             scores = combat.score_many(seeds)
@@ -302,7 +358,7 @@ def search(snap, level, *, workers=WORKERS, log=print):
                 expanded = set()
                 for roster, _, tank in beam:
                     for api in pool:
-                        if api not in roster and legal_roster(snap, (*roster, api), level, max_three, complete=False):
+                        if api not in roster and legal_roster(snap, (*roster, api), level, max_three, complete=False, shop=shop):
                             expanded.add((tuple(sorted((*roster, api))), carry, tank))
                 choices = sorted(expanded)
                 scores = combat.score_many(choices)
@@ -324,7 +380,7 @@ def search(snap, level, *, workers=WORKERS, log=print):
                 continue
             for incoming in pool:
                 changed = tuple(sorted((*[api for api in roster if api != outgoing], incoming)))
-                if incoming not in roster and legal_roster(snap, changed, level, max_three):
+                if incoming not in roster and legal_roster(snap, changed, level, max_three, shop=shop):
                     replacements.add((changed, carry, tank))
     changed = sorted(replacements - finalists)
     full.update(zip(changed, combat.score_many(changed, subset="full")))
@@ -332,7 +388,7 @@ def search(snap, level, *, workers=WORKERS, log=print):
     chosen = set()
     for carry, max_three in scopes:
         eligible = [candidate for candidate in candidates if candidate[1] == carry
-                    and legal_roster(snap, candidate[0], level, max_three)]
+                    and legal_roster(snap, candidate[0], level, max_three, shop=shop)]
         chosen.update(sorted(eligible, key=lambda candidate: search_key(full[candidate], candidate))[:RESULTS_PER_CARRY])
     by_roster = {}
     for candidate in sorted(chosen):
@@ -369,6 +425,7 @@ def validate_catalog(snap, result):
             or [variant.get("key") for variant in result["variants"]] != [variant["key"] for variant in VARIANTS]):
         raise ValueError("early composition cache is incomplete or does not match this snapshot")
     authored = load_pool(snap)["boards"]
+    shop = shop_roster(snap)
     for variant, expected in zip(result["variants"], VARIANTS):
         if any(variant.get(field) != value for field, value in expected.items()):
             raise ValueError("invalid early composition variant")
@@ -397,7 +454,7 @@ def validate_catalog(snap, result):
         for board in boards:
             units, metrics, matches = board.get("units", []), board.get("metrics", {}), board.get("matchups", [])
             roster = tuple(unit.get("api") for unit in units)
-            if not legal_roster(snap, roster, variant["level"]):
+            if not legal_roster(snap, roster, variant["level"], shop=shop):
                 raise ValueError("illegal early composition roster")
             signature = tuple(sorted(roster))
             if (signature in signatures
@@ -482,7 +539,7 @@ def warm(*, snap=None, log=print, workers=WORKERS):
     result = {"schema": SCHEMA, "revision": stamp, "baselineRevision": tft.snapshot_revision(snap),
               "complete": True, "set": snap.set_no, "patch": snap.patch, "stage": STAGE,
               "evaluationModel": MODEL, "starAssumption": STAR_ASSUMPTION, "itemCount": 0,
-              "variants": variants, "referencePools": pools, "limitations": list(LIMITATIONS),
+              "variants": variants, "referencePools": pools, "limitations": limitations(snap),
               "search": {"description": "Combat beam search for each damage anchor, followed by single support replacements; all found finalists are browsable.",
                          "beamWidth": BEAM_WIDTH, "resultsPerCarry": RESULTS_PER_CARRY,
                          "exhaustive": False, "elapsedSeconds": round(time.monotonic() - started, 3)}}
@@ -506,7 +563,7 @@ def warm(*, snap=None, log=print, workers=WORKERS):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--set", type=int, default=18)
+    parser.add_argument("--set", type=int, default=tft.DEFAULT_SET)
     parser.add_argument("--patch")
     parser.add_argument("--workers", type=int, default=WORKERS, choices=range(1, 9))
     args = parser.parse_args()

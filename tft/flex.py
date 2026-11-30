@@ -24,6 +24,7 @@ SCHEMA = "tft-trait-flex-v1"
 LOBBY_SCHEMA = "tft-lobby-stats-v1"
 ELDER_DRAGON = "TFT18_ElderDragon"
 RIFTBEAST = "DA_Riftbeast18"
+BARON_NASHOR = "DA_BaronNashor19"
 SOURCE_HASH = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 SOURCE_ROOT = "https://tactics.tools"
@@ -36,9 +37,80 @@ LIMITATIONS = [
     "This profile pools regions and levels; it does not condition opponents on being level 8.",
 ]
 
+# tactics.tools keys its pages by League's client patch: Set 18's patch 18.n
+# is League 16.(n + 16), code 16000 + (n + 16) * 10 plus a letter suffix.
+# Set 19 continues the numbering one step on (19.1 = League 16.24, which is
+# Community Dragon's PBE League version on 2026-11-30). No tactics.tools page
+# carried a Set 19 code when this was written, so that base is extrapolated,
+# and League's year number rolls over in January, which a later 19.x patch
+# will cross: check a live page before adding a set to VERIFIED_ROUTE_SETS.
+PATCH_CODE_BASES = {18: 16160, 19: 16230}
+VERIFIED_ROUTE_SETS = frozenset({18})
+
+# The data has no team-slot field; each entry is a stated rule.
+SLOT_COSTS = {
+    ELDER_DRAGON: 2,  # Set 18: Elder Dragon uses two team slots
+    BARON_NASHOR: 2,  # Riot's Prismatic Tour overview and his One Monster Band trait: "takes up 2 team slots"
+}
+
+METATFT_ICONS = "https://cdn.metatft.com/file/metatft"
+
+# How a set's shop and traits differ from the rules the planner was built on
+# (Set 18, which needs no entry). A set without an entry keeps those rules.
+SET_RULES = {
+    19: {
+        # Set 19 separates unique traits itself: Jazz counts "each active trait
+        # (except uniques)" and Smeech unlocks with "9 or more non-unique traits".
+        "unscoredTraitTypes": ("unique",),
+        # "A rare, trait-specific quest that, when completed, grants the player
+        # the prismatic tier of a Trait. You can obtain a Prismatic Quest through
+        # Augments" (Riot, TFT Set 19 Prismatic Tour Overview).
+        "questPrismatic": True,
+        # "94 units, with 32 of them locked behind in-game quest conditions"
+        # (same overview); the data marks each with an `unlock` block.
+        "unlocks": True,
+        # Facts the 19.1 snapshot does not carry yet. A `levels` or `count`
+        # in the snapshot's trait or in overrides.json wins over these.
+        "traitFacts": {
+            # MetaTFT's only effect is a placeholder at 0 units; Riot's
+            # overview heads the trait "BEACH POP (3|5|7)" and the wiki agrees.
+            "DA_OceanSong19": {"levels": [3, 5, 7]},
+            # "K/DA champions release new songs based on their total star level"
+            # (MetaTFT trait text); Riot's briefing as reported by Inven: "determined
+            # by summing the star levels of K/DA champions placed on the board".
+            "DA_KDA19": {"count": "stars"},
+        },
+        "limitations": [
+            "{locked} champions are locked behind in-game quests. A locked champion is left out of the "
+            "shop and the search until you mark it unlocked; once marked, it is an ordinary member of its "
+            "shop tier, sharing that tier's pool.",
+            "The copy guaranteed in the first shop after an unlock is not modeled, nor is the lower "
+            "appearance rate of unlocked champions you do not buy or play: no source gives a number for it.",
+            "7-cost champions cost 7 gold and roll in the 5-cost shop tier with 9 copies each, as the game "
+            "data's shop tier and pool size read. No source states their shop odds, so this is a low-confidence reading.",
+            "Level 8 shop odds are Riot's last published odds (patch 16.1); Set 19 has not restated them. "
+            "Level 11 shops (Gu Feng's Scroll of The Beast) and Mystical Instruments in the shop "
+            "(Malzahar's Composer) are not modeled.",
+            "Unique traits belong to one champion each and are active whenever it is fielded. They show on "
+            "their champion but add no trait score; a core whose only traits are unique needs no shared trait.",
+            "K/DA counts the star levels of its fielded members, using each champion's star target on the "
+            "board. Emblems are not counted for any trait.",
+            "Prismatic tiers that only a Prismatic Quest augment grants are not reached by counting: {quest}.",
+            "Sona's featured band (Producer) is not counted toward any band, and Collab members change "
+            "every game, so only Sona counts for Collab.",
+            "Baron Nashor takes two team slots. Rakan's clones, Beach Pop instruments and the Infernal Idol "
+            "are not counted as team slots; no source states whether they take one.",
+        ],
+    },
+}
+
+
+def _rules(set_no):
+    return SET_RULES.get(set_no, {})
+
 
 def unit_slots(api):
-    return 2 if api == ELDER_DRAGON else 1
+    return SLOT_COSTS.get(api, 1)
 
 
 def _json_hash(data):
@@ -46,7 +118,9 @@ def _json_hash(data):
 
 
 def _unit_slug(unit):
-    return re.sub(r"[^a-z0-9]", "", unit["name"].lower())
+    """The snapshot's unique slug (Set 19's two Akalis share a name), or the
+    display name's letters and digits for a unit loaded without one."""
+    return unit.get("slug") or re.sub(r"[^a-z0-9]", "", unit["name"].lower())
 
 
 def _curve_at(curve, star):
@@ -71,7 +145,18 @@ def _cdragon_image_url(asset):
     return "https://raw.communitydragon.org/latest/game/" + re.sub(r"\.tex$", ".png", path)
 
 
+def _metatft_image_url(kind, api):
+    path = api.strip().lower() if isinstance(api, str) else ""
+    return f"{METATFT_ICONS}/{kind}/{path}.png" if re.fullmatch(r"[a-z0-9_]+", path) else None
+
+
 def _ui_icons(snap):
+    """Community Dragon's art when the snapshot has its export. Without one
+    (Set 19 has none), MetaTFT's CDN, which names every champion and trait
+    file by its lowercased api name: the same fallback `tft.sim` uses."""
+    if not snap.communitydragon:
+        return ({api: _metatft_image_url("champions", api) for api in snap.units},
+                {api: _metatft_image_url("traits", api) for api in snap.traits})
     champions = snap.communitydragon.get("champions", [])
     by_api = {u["apiName"]: u for u in champions}
     units = {}
@@ -132,13 +217,33 @@ def parse_next_data(html):
     return result
 
 
+def patch_set(patch):
+    """The set a gameplay patch name belongs to ("19.1" -> 19), or None."""
+    match = re.fullmatch(r"(\d+)\.\d+[b-d]?", patch) if isinstance(patch, str) else None
+    return int(match[1]) if match else None
+
+
 def patch_code(patch):
-    """Tactics.tools' public Set 18 route metadata uses League patch codes."""
-    match = re.fullmatch(r"18\.(\d+)([b-d]?)", patch)
-    if not match:
-        raise ValueError(f"unsupported statistics patch {patch!r}; expected Set 18")
-    suffix = {"": 0, "b": 1, "c": 2, "d": 3}[match[2]]
-    return 16000 + (int(match[1]) + 16) * 10 + suffix
+    """Tactics.tools' public route metadata uses League patch codes."""
+    match = re.fullmatch(r"(\d+)\.(\d+)([b-d]?)", patch) if isinstance(patch, str) else None
+    if not match or int(match[1]) not in PATCH_CODE_BASES:
+        known = " or ".join(f"Set {set_no}" for set_no in sorted(PATCH_CODE_BASES))
+        raise ValueError(f"unsupported statistics patch {patch!r}; expected {known}")
+    suffix = {"": 0, "b": 1, "c": 2, "d": 3}[match[3]]
+    return PATCH_CODE_BASES[int(match[1])] + int(match[2]) * 10 + suffix
+
+
+def routes_verified(set_no):
+    return set_no in VERIFIED_ROUTE_SETS
+
+
+def unverified_routes_message(set_no):
+    verified = ", ".join(str(value) for value in sorted(VERIFIED_ROUTE_SETS))
+    return (f"Refusing to fetch Set {set_no} lobby statistics: its tactics.tools routes and patch codes "
+            f"have not been verified against a live page, and an unknown patch route returns another "
+            f"set's page instead of an error (on 2026-11-30, /units/19.1 served Set 18 patch 18.7). "
+            f"Verified sets: {verified}. After checking a live Set {set_no} page, add the set to "
+            f"VERIFIED_ROUTE_SETS in tft/flex.py.")
 
 
 def source_url(patch, rank, source_id=None):
@@ -210,8 +315,8 @@ def _asset_mapping(snap):
 def normalize_profile(snap, rank, overview, details, fetched_at):
     """Aggregate source asset variants using the gameplay snapshot's mapping."""
     validate_page(overview, snap.patch, rank)
-    if snap.set_no != 18:
-        raise ValueError("statistics set does not match Set 18")
+    if patch_set(snap.patch) != snap.set_no:
+        raise ValueError(f"statistics set does not match Set {snap.set_no}")
     stats = overview.get("statsData", {})
     total = _integer(stats.get("totalEntries"), "player entry count", 1)
     updated = _integer(stats.get("lastUpdated"), "statistics update time", 1)
@@ -376,14 +481,109 @@ def catalog_profiles(snap):
     """Return only this gameplay snapshot's locally saved population profiles."""
     path = cache_path(snap)
     if not path.exists():
-        return make_document(snap, [])
+        document = make_document(snap, [])
+        if not routes_verified(snap.set_no):
+            document["unavailable"] = (f"Lobby statistics are not available for Set {snap.set_no} yet: "
+                                       f"tactics.tools has no verified Set {snap.set_no} statistics.")
+        return document
     with path.open(encoding="utf-8") as handle:
         document = json.load(handle)
     return validate_document(snap, document)
 
 
+def _raw_units(snap):
+    return {unit["apiName"]: unit for unit in (getattr(snap, "raw", None) or {}).get("units", [])}
+
+
+def _shop_tier(raw, unit):
+    """The shop tier a unit rolls in. MetaTFT's `poolCost` is set for every
+    Set 19 shop unit (its `shopTier` is null for 1-costs) and puts the four
+    7-costs in tier 5; a unit without one rolls at its cost."""
+    tier = raw.get("poolCost")
+    return tier if type(tier) is int and 1 <= tier <= 5 else unit["cost"]
+
+
+def _unlock(snap, raw):
+    """A locked unit's quest, for sets whose shop hides locked units."""
+    unlock = raw.get("unlock")
+    if not _rules(snap.set_no).get("unlocks") or not isinstance(unlock, dict):
+        return None
+    texts = [condition.get("text") for condition in unlock.get("conditions") or []
+             if isinstance(condition, dict) and isinstance(condition.get("text"), str)]
+    result = {"conditions": " / ".join(texts) or unlock.get("manual_conditions") or "Quest not stated"}
+    if type(unlock.get("levelRequired")) is int:
+        result["levelRequired"] = unlock["levelRequired"]
+    return result
+
+
+def _shop_roster(snap):
+    """{api: (shop tier, locked)} for every shop unit."""
+    raws = _raw_units(snap)
+    return {api: (_shop_tier(raws.get(api, {}), unit), _unlock(snap, raws.get(api, {})) is not None)
+            for api, unit in snap.units.items()}
+
+
+def trait_rules(snap):
+    """How the planner counts each trait: {api: {"levels", "count",
+    "questLevels", "scored"}}. One place for what the gameplay snapshot does
+    not say yet, so it can later read the snapshot's own fields.
+
+    `levels` comes from the trait's `levels` in overrides.json, else the
+    snapshot trait's `levels`, else this set's `traitFacts`; repeated counts
+    (same-count variants such as True Damage's two sides, or Heartsteel's and
+    Pentakill's prismatic 7 beside the gold one) collapse to one breakpoint,
+    and a placeholder 0 is dropped. `count` ("units" or "stars") comes from
+    the same three places in the same order. Where a set's prismatic tiers
+    come from a quest, a count whose only effects are prismatic (style 5) is
+    not reached by counting and moves to `questLevels`. A trait of a type the
+    set does not score (Set 19's uniques) keeps its levels for display.
+    """
+    rules = _rules(snap.set_no)
+    facts = rules.get("traitFacts", {})
+    overrides = (getattr(snap, "overrides", None) or {}).get("traits") or {}
+    effects = {trait["apiName"]: trait.get("effects") or []
+               for trait in (getattr(snap, "raw", None) or {}).get("traits", [])}
+    result = {}
+    for api, trait in snap.traits.items():
+        override, fact = overrides.get(api) or {}, facts.get(api) or {}
+        levels = override.get("levels")
+        if levels is None:
+            levels = trait["levels"]
+        levels = sorted({int(level) for level in levels if level > 0})
+        if not levels and fact.get("levels"):
+            levels = sorted(set(fact["levels"]))
+        count = override.get("count") or trait.get("count") or fact.get("count") or "units"
+        if count not in ("units", "stars"):
+            raise ValueError(f"unknown trait count {count!r} for {api}")
+        quest = []
+        if rules.get("questPrismatic"):
+            styles = {}
+            for effect in effects.get(api, []):
+                styles.setdefault(effect.get("minUnits"), set()).add(effect.get("style"))
+            quest = sorted(level for level in levels if styles.get(level) == {5})
+            levels = [level for level in levels if level not in quest]
+        result[api] = {"levels": levels, "count": count, "questLevels": quest,
+                       "scored": trait.get("type") not in rules.get("unscoredTraitTypes", ())}
+    return result
+
+
+def _limitations(snap, traits, roster):
+    """This set's modeling limits, with the counts filled in from its data."""
+    quest = [f"{trait['name']} {' / '.join(map(str, trait['questLevels']))}"
+             + (" (star levels)" if trait.get("count") == "stars" else "")
+             for trait in traits if trait.get("questLevels")]
+    locked = sum(is_locked for _, is_locked in roster.values())
+    return [text.format(locked=locked, quest=", ".join(quest) or "none")
+            for text in _rules(snap.set_no).get("limitations", [])]
+
+
 def shop_model(snap):
-    """Reviewed shop parameters, with tier populations from this exact roster."""
+    """Reviewed shop parameters, with tier populations from this exact roster.
+
+    `championCounts` counts the units each shop tier can show without an
+    unlock; a set with locked units adds `lockedCounts`, the units each tier
+    gains once a player unlocks them.
+    """
     try:
         model = json.loads((_set_dir(snap.set_no) / "shop-model.json").read_bytes())
     except FileNotFoundError:
@@ -398,19 +598,41 @@ def shop_model(snap):
             or any(type(value) is not int or value < 3 for value in bags)
             or slots not in ([4, 5], [5])):
         raise ValueError("invalid TFT level-eight shop model")
-    populations = Counter(unit["cost"] for unit in snap.units.values())
-    return dict(model, championCounts=[populations[cost] for cost in range(1, 6)])
+    roster = _shop_roster(snap)
+    populations = Counter(tier for tier, locked in roster.values() if not locked)
+    result = dict(model, championCounts=[populations[tier] for tier in range(1, 6)])
+    locked = Counter(tier for tier, is_locked in roster.values() if is_locked)
+    if locked:
+        result["lockedCounts"] = [locked[tier] for tier in range(1, 6)]
+    return result
 
 
 def catalog(snap):
-    """Extract only unit identity, base roles, slot usage and trait thresholds."""
+    """Extract only unit identity, base roles, slot usage and trait thresholds.
+
+    Fields a set needs beyond Set 18's appear only where they apply: a trait's
+    `count` ("stars"), `questLevels` and `scored` (false); a unit's `tier`
+    (its shop tier, when it differs from its cost), `locked` and `unlock`;
+    the shop's `lockedCounts`; and the catalog's `limitations`.
+    """
     unit_icons, trait_icons = _ui_icons(snap)
+    rules = trait_rules(snap)
     traits = []
     for api, trait in sorted(snap.traits.items(), key=lambda pair: (pair[1]["name"], pair[0])):
-        levels = sorted({int(level) for level in trait["levels"] if level > 0})
-        traits.append({"api": api, "name": trait["name"], "icon": trait_icons.get(api),
-                       "levels": levels, "sharedLevels": [level for level in levels if level >= 2]})
+        rule = rules[api]
+        levels = rule["levels"]
+        row = {"api": api, "name": trait["name"], "icon": trait_icons.get(api),
+               "levels": levels, "sharedLevels": [level for level in levels if level >= 2]}
+        if rule["count"] != "units":
+            row["count"] = rule["count"]
+        if rule["questLevels"]:
+            row["questLevels"] = rule["questLevels"]
+        if not rule["scored"]:
+            row["scored"] = False
+        traits.append(row)
 
+    raws = _raw_units(snap)
+    roster = _shop_roster(snap)
     units = []
     for api, unit in sorted(snap.units.items(), key=lambda pair: (pair[1]["cost"], pair[1]["name"], pair[0])):
         trait_apis = list(dict.fromkeys(unit["traitApis"]))
@@ -424,17 +646,28 @@ def catalog(snap):
         if extra_range:
             attack_range += _curve_at(extra_range, 1)
         objective = unit["objective"]
-        units.append({"api": api, "slug": _unit_slug(unit), "name": unit["name"],
-                      "cost": unit["cost"], "icon": unit_icons.get(api),
-                      "role": unit["roleName"], "kind": unit["kind"], "objective": objective,
-                      "range": attack_range,
-                      "frontline": objective in ("tank", "fighter") and attack_range <= 2,
-                      "backline": objective == "carry" and attack_range > 2,
-                      "slotCost": unit_slots(api), "traitApis": trait_apis,
-                      "traitContributions": contributions})
+        row = {"api": api, "slug": _unit_slug(unit), "name": unit["name"],
+               "cost": unit["cost"], "icon": unit_icons.get(api),
+               "role": unit["roleName"], "kind": unit["kind"], "objective": objective,
+               "range": attack_range,
+               "frontline": objective in ("tank", "fighter") and attack_range <= 2,
+               "backline": objective == "carry" and attack_range > 2,
+               "slotCost": unit_slots(api), "traitApis": trait_apis,
+               "traitContributions": contributions}
+        tier, _ = roster[api]
+        if tier != unit["cost"]:
+            row["tier"] = tier
+        unlock = _unlock(snap, raws.get(api, {}))
+        if unlock is not None:
+            row["locked"] = True
+            row["unlock"] = unlock
+        units.append(row)
 
     result = {"schema": SCHEMA, "set": snap.set_no, "patch": snap.patch,
               "level": 8, "boardSlots": 8, "units": units, "traits": traits}
+    limitations = _limitations(snap, traits, roster)
+    if limitations:
+        result["limitations"] = limitations
     shop = shop_model(snap)
     if shop is not None:
         result["shop"] = shop
@@ -480,7 +713,8 @@ def fetch_page(url, cache_dir, refresh=False):
 
 
 def add_fetch_lobby_stats_args(parser):
-    parser.add_argument("--set", type=int, default=18)
+    parser.add_argument("--set", type=int, default=None,
+                        help="TFT set (default: the dashboard's set); only sets with verified routes are fetched")
     parser.add_argument("--patch", required=True,
                         help="Exact archived gameplay patch; latest is deliberately unsupported")
     parser.add_argument("--rank", action="append", choices=RANKS)
@@ -495,9 +729,12 @@ def add_fetch_lobby_stats_args(parser):
 def cmd_fetch_lobby_stats(args):
     from tft import sim as tft
 
-    snap = tft.load_snapshot(args.set, args.patch)
-    if snap.set_no != 18:
-        raise ValueError("only Set 18 source routes have been verified")
+    set_no = args.set or tft.DEFAULT_SET
+    if not routes_verified(set_no):
+        # Checked before loading or fetching anything: tactics.tools answers an
+        # unknown patch with another set's page rather than an error.
+        raise SystemExit(unverified_routes_message(set_no))
+    snap = tft.load_snapshot(set_no, args.patch)
     patch_code(snap.patch)
     ranks = list(dict.fromkeys(args.rank or ["diamond_plus", "all"]))
     profiles = []

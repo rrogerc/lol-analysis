@@ -1,0 +1,571 @@
+{
+ "_comment": [
+  "Which trait bonuses the TFT engine models, keyed by trait apiName. A trait's numbers live in its curve table, one",
+  "column per breakpoint (tft.Snapshot._trait: Set 19's rows are read linearly between the columns they list);",
+  "`col` defaults to the breakpoint being simulated and can be pinned. A reference is a number, a list (summed) or",
+  "{row, col, minusOne, scale, mult, min, fromCol, else, times, perOwnTrait} (tft.trait_spec).",
+  "`stats` keys: adPct, ap (flat ability power), asPct, crit, critDmg, amp, manaRegen, hp, hpMult (factor), omnivamp,",
+  "adap (both attack damage and ability power), adOrAp (whichever the unit's damage type is).",
+  "Set 18's effect keys apply (precision, durability, omnivamp, ...). Set 19 adds: pulses (timed grants, tft.trait_pulse),",
+  "bonusDamage, execute, abilityDamageReduction, hpAfterFirstCast, durabilityByMissingHealth, missingHealthBonus,",
+  "ricochet, adapAfterHits, encore (for the drivers), abilityUpgrade (`Fight::trait_upgrade`: the unit's own",
+  "'<Trait> Upgrade' line applies), captivate (Classical, reading the Captivation drivers apply), memberBonus",
+  "(Heartsteel), byPosition (front: tanks and fighters; back: carries). An entry with \"modeled\": false is reported",
+  "as unmodeled, its note saying why. Traits absent here are reported as unmodeled.",
+  "Assumptions shared by several entries: the fighting unit is the trait member a positional or chosen bonus goes",
+  "to (empowered by Beach Pop's instrument, in Manager's spotlight, a Hitmaker Big Shot, a Heartsteel Bias), and",
+  "where a class says 'Your team gains X. <Class> gain more' and the rows do not say otherwise, the member gains both,",
+  "as Set 18's Brawler, Invoker and Spellweaver entries read the same sentence.",
+  "A single-unit trait (type `unique`) is part of its champion's kit: its rows reach the champion's driver as",
+  "`Unique.<Row>` kit rows (tft.unique_trait_rows) and `_uniqueTraitsModeledByDriver` reports it as modeled by that",
+  "driver; list one here only for an effect the engine's trait code applies, not for what the driver already does."
+ ],
+ "_uniqueTraitsModeledByDriver": true,
+ "DA_OceanSong19": {
+  "stats": {
+   "asPct": {
+    "row": "AttackSpeed"
+   }
+  },
+  "pulses": [
+   {
+    "after": {
+     "row": "RegenEveryXSeconds"
+    },
+    "interval": {
+     "row": "RegenEveryXSeconds"
+    },
+    "mana": {
+     "row": "ManaRegen"
+    },
+    "healPct": {
+     "row": "HPRegen"
+    }
+   },
+   {
+    "after": {
+     "row": "OceanBreezeAfterXSeconds"
+    },
+    "interval": {
+     "row": "OceanBreezeAfterXSeconds"
+    },
+    "mana": {
+     "row": "OceanBreezeMana"
+    },
+    "healPct": {
+     "row": "OceanBreezeHealing"
+    }
+   }
+  ],
+  "note": "the unit is taken to stand next to one of the trait's instruments (empowered); which instrument it is and the instruments' own effects (Bongos, Maracas, Pan Flute, Rainstick, Steel Drums, Ukelele) are not modeled"
+ },
+ "DA_Virtuosos19": {
+  "stats": {
+   "amp": {
+    "row": "VirtuosoDA"
+   }
+  },
+  "captivate": {
+   "damageReduction": {
+    "row": "CaptivateDamageReduction"
+   },
+   "ampPer": {
+    "row": "DAFromCaptivating"
+   },
+   "seconds": {
+    "row": "SecondsPerDA"
+   },
+   "healOnDeath": {
+    "row": "VirtuosoHeal"
+   }
+  },
+  "note": "Captivation is applied by each Classical champion's own ability (its driver); the damage amp grows by 1% for every 6 seconds of Captivation, each Captivated enemy's seconds counting; the chance (6) that a Captivated enemy joins the bench is not modeled"
+ },
+ "DA_EDM19": {
+  "abilityUpgrade": {
+   "row": "UpgradeAbility"
+  },
+  "note": "the trait's only effect is each EDM champion's own 'EDM Upgrade' ability line, which its driver applies"
+ },
+ "DA_Heavenscale19": {
+  "stats": {
+   "adPct": {
+    "row": "HeavenscaleStats",
+    "scale": 0.01,
+    "mult": 8
+   },
+   "ap": {
+    "row": "HeavenscaleStats",
+    "mult": 8
+   },
+   "armor": {
+    "row": "HeavenscaleStats",
+    "mult": 8
+   },
+   "mr": {
+    "row": "HeavenscaleStats",
+    "mult": 8
+   },
+   "hpMult": [
+    1,
+    {
+     "row": "HeavenscaleHPPercent",
+     "mult": 8
+    }
+   ]
+  },
+  "note": "player level 8 is assumed (the stats grow per level; level 8 is the eight-unit enemy board the benchmark sets at stage 4); the Scrolls (4) are not modeled"
+ },
+ "DA_Heartsteel19": {
+  "memberBonus": {
+   "members": {
+    "DA_Sett19": {
+     "hp": {
+      "row": "SettHealth"
+     }
+    },
+    "DA_Kayn19": {
+     "adPct": {
+      "row": "KaynAD"
+     }
+    },
+    "DA_Ezreal19": {
+     "crit": {
+      "row": "EzrealCritChance"
+     }
+    },
+    "DA_KSante19": {
+     "armor": {
+      "row": "KSanteArmorMR"
+     },
+     "mr": {
+      "row": "KSanteArmorMR"
+     }
+    },
+    "DA_Alune19": {
+     "ap": {
+      "row": "AluneAP",
+      "scale": 100
+     }
+    },
+    "DA_Yone19": {
+     "omnivamp": {
+      "row": "YoneOmnivamp"
+     }
+    },
+    "DA_Aphelios19": {
+     "asPct": {
+      "row": "ApheliosAS"
+     }
+    }
+   },
+   "allFromCol": 4
+  },
+  "ownMultiplier": [
+   1,
+   {
+    "row": "StanPercentIncrease"
+   }
+  ],
+  "abilityUpgrade": {
+   "row": "NumBiases"
+  },
+  "note": "below (7) only the unit's own member bonus counts (which other members are fielded is open); at (7) all seven members' bonuses count, raised by the 120% for Heartsteel champions; the unit is taken as a chosen Bias from (3) on (its driver applies its Heartsteel Upgrade); Sona's healing and shielding bonus, an emblem holder's durability and the prismatic tier are not modeled"
+ },
+ "DA_GlitterBomb19": {
+  "stats": {
+   "hp": {
+    "row": "BaseHealth"
+   },
+   "asPct": {
+    "row": "BaseAttackSpeed"
+   }
+  },
+  "note": "the Health and Attack Speed that grow with the player's Hype Level, and the Hype rewards, are not modeled"
+ },
+ "DA_Illbeats19": {
+  "modeled": false,
+  "note": "not modeled: the stats come from the player's Decibel mix, and what one Decibel is worth is not in the data (the wiki's figures are from an older build)"
+ },
+ "DA_IonicSpark19": {
+  "stats": {
+   "hp": {
+    "row": "BonusHealth"
+   },
+   "adOrAp": {
+    "row": "PersonalGiftAD",
+    "fromCol": 2
+   }
+  },
+  "pulses": [
+   {
+    "after": {
+     "row": "LetterFrequency"
+    },
+    "interval": {
+     "row": "LetterFrequency"
+    },
+    "healPct": {
+     "row": "LetterHealPercent"
+    },
+    "stats": {
+     "asPct": {
+      "row": "LetterASGain"
+     }
+    }
+   }
+  ],
+  "note": "a letter is taken to reach this unit every 4 seconds, its Attack Speed stacking for the fight; the personalized gift (5) is taken as one 22% Attack Damage or Ability Power bonus (by the unit's damage type) from combat start; the gold and consumables (7) and the prismatic fans (10) are not modeled"
+ },
+ "DA_Jazz19": {
+  "stats": {
+   "hpMult": [
+    1,
+    {
+     "row": "JazzHealthPercent",
+     "perOwnTrait": true
+    }
+   ],
+   "amp": {
+    "row": "JazzDamageAmp",
+    "perOwnTrait": true
+   }
+  },
+  "note": "the active traits counted are the unit's own non-unique ones (the rest of the board is open, so this is a lower bound)"
+ },
+ "DA_KDA19": {
+  "pulses": [
+   {
+    "after": 0,
+    "interval": {
+     "row": "MidCombatTrigger"
+    },
+    "count": [
+     1,
+     {
+      "row": "TriggerOnCombatStart"
+     }
+    ],
+    "manaCost": {
+     "row": "ManaReduction",
+     "times": {
+      "row": "PreviousTraitBoost",
+      "fromCol": 4,
+      "else": 1
+     }
+    },
+    "shield": {
+     "pct": {
+      "row": "MaxHealthShield",
+      "fromCol": 2,
+      "times": {
+       "row": "PreviousTraitBoost",
+       "fromCol": 4,
+       "else": 1
+      }
+     },
+     "duration": {
+      "row": "ShieldDuration"
+     }
+    },
+    "decayingAs": {
+     "pct": {
+      "row": "DecayingAS",
+      "fromCol": 3,
+      "times": {
+       "row": "PreviousTraitBoost",
+       "fromCol": 4,
+       "else": 1
+      }
+     },
+     "duration": {
+      "row": "ASDuration"
+     }
+    },
+    "stunAll": {
+     "row": "StunDuration",
+     "fromCol": 5
+    },
+    "maxHpDot": {
+     "pct": {
+      "row": "PercentMaxHealthDamage",
+      "fromCol": 6
+     },
+     "duration": {
+      "row": "DamageOverSeconds"
+     }
+    }
+   }
+  ],
+  "note": "the breakpoints count the members' total star levels; every song active at the breakpoint is granted at combat start and again after 8 seconds (so the mana cost reduction applies twice); the prismatic 4-star tier (21) is not modeled"
+ },
+ "DA_Pentakill19": {
+  "stats": {
+   "adap": {
+    "row": "ADAP"
+   }
+  },
+  "execute": {
+   "threshold": {
+    "row": "ExecuteThreshold"
+   },
+   "count": {
+    "row": "NumGhouls"
+   }
+  },
+  "note": "the ghouls the executed enemies become and the Iron Maiden (7) are allied summons the one-unit fight leaves out; the prismatic tier is not modeled"
+ },
+ "DA_RnB19": {
+  "abilityDamageReduction": {
+   "row": "AbilityDamageBlocked"
+  },
+  "note": "the Mel and Rell soul link (2) needs both on the board and is not modeled"
+ },
+ "DA_DemonVision19": {
+  "bonusDamage": [
+   {
+    "pct": {
+     "row": "DamageRepeatPercent",
+     "fromCol": 4
+    },
+    "type": "magic",
+    "label": "infernal idol"
+   }
+  ],
+  "note": "the trait gives Rock champions no stats; the Infernal Idol is a summon the one-unit fight leaves out (its attacks, its healing (4) and its blast (5)); at (7) its bolts are modeled as 18% of the unit's damage repeated as magic damage on the same enemy at once, not every 3 seconds on 2 nearby enemies"
+ },
+ "DA_TrueDamage19": {
+  "bonusDamage": [
+   {
+    "pct": {
+     "row": "SideB_BonusTDPercent"
+    },
+    "type": "true",
+    "label": "true damage"
+   }
+  ],
+  "note": "the A-Side is assumed (the B-Side has no combat effect; the data names the A-Side's rows SideB_); the bonus is a share of every hit the unit deals; Bling and its rewards and the prismatic tiers are not modeled"
+ },
+ "DA_Arcanist19": {
+  "stats": {
+   "ap": {
+    "row": "ArcanistAP",
+    "scale": 100
+   }
+  },
+  "note": "an Arcanist is taken to gain its own share instead of the team's (the rows are ArcanistAP and NonArcanistAP)"
+ },
+ "DA_Bodyguard19": {
+  "stats": {
+   "armor": {
+    "row": "BodyguardDefensees"
+   },
+   "mr": {
+    "row": "BodyguardDefensees"
+   }
+  }
+ },
+ "DA_Choreographer19": {
+  "byPosition": {
+   "back": {
+    "stats": {
+     "amp": {
+      "row": "DamageAmp",
+      "times": {
+       "row": "ChoreographerPercentMult"
+      }
+     }
+    }
+   },
+   "front": {
+    "pulses": [
+     {
+      "after": 0,
+      "shield": {
+       "flat": {
+        "row": "Shield",
+        "times": {
+         "row": "ChoreographerPercentMult"
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  "note": "tanks and fighters are taken to start in the front two rows (double Shield), carries behind them (double Damage Amp); the Shield lasts the whole fight (the text gives no duration)"
+ },
+ "DA_Collab19": {
+  "adapAfterHits": {
+   "hits": {
+    "row": "CollabDamageInstancesToTrigger"
+   },
+   "adap": {
+    "row": "CollabInspiredADAP"
+   }
+  },
+  "note": "the unit is inspired once, after dealing or taking damage 8 times; the copies earned every 7 inspirations are not modeled; which champions are Collab changes every game (the data lists only Sona)"
+ },
+ "DA_Encore19": {
+  "encore": {
+   "row": "RecastEffectiveness"
+  },
+  "note": "the extra projectile belongs to each Encore champion's ability: its driver fires it at this effectiveness"
+ },
+ "DA_Frontman19": {
+  "stats": {
+   "hp": {
+    "row": "AllyMaxHealth"
+   },
+   "hpMult": [
+    1,
+    {
+     "row": "TitanPreCast"
+    }
+   ]
+  },
+  "hpAfterFirstCast": [
+   {
+    "row": "TitanPostCast"
+   },
+   {
+    "row": "TitanPreCast",
+    "scale": -1
+   }
+  ],
+  "note": "a Frontman is taken to gain the team's 100 Health as well as its own share"
+ },
+ "DA_Hitmaker19": {
+  "stats": {
+   "adPct": [
+    {
+     "row": "BaseAD"
+    },
+    {
+     "row": "BonusAD"
+    }
+   ]
+  },
+  "note": "the unit, holding the build's three items, is taken as a Big Shot"
+ },
+ "DA_Juggernaut19": {
+  "durabilityByMissingHealth": {
+   "min": {
+    "row": "MinFrontmanDurability"
+   },
+   "max": {
+    "row": "MaxFrontmanDurability"
+   }
+  },
+  "note": "durability grows linearly with missing health between the two values (the text does not give the curve)"
+ },
+ "DA_Manager19": {
+  "pulses": [
+   {
+    "after": 0,
+    "interval": {
+     "row": "Interval"
+    },
+    "stats": {
+     "adap": {
+      "row": "ADAP"
+     }
+    },
+    "mana": {
+     "row": "Mana"
+    }
+   }
+  ],
+  "note": "the unit is taken to stand in the spotlight; every grant's Attack Damage and Ability Power stacks; the gold (4) is not modeled"
+ },
+ "DA_MysticInstrument19": {
+  "modeled": false,
+  "note": "no champion fights with it: the instruments cannot be fielded"
+ },
+ "DA_Prodigy19": {
+  "stats": {
+   "manaRegen": [
+    {
+     "row": "AllyBonusManaRegen"
+    },
+    {
+     "row": "ProdigyBonusManaRegen"
+    }
+   ]
+  },
+  "note": "a Prodigy is taken to gain the team's Mana Regen as well as its own; the healing of the lowest Health ally (5) is not modeled"
+ },
+ "DA_Renegade19": {
+  "precision": true,
+  "stats": {
+   "crit": {
+    "row": "CritChance"
+   },
+   "critDmg": {
+    "row": "CritDamage"
+   }
+  },
+  "durability": {
+   "row": "Durability"
+  }
+ },
+ "DA_Mosher19": {
+  "stats": {
+   "asPct": {
+    "row": "AttackSpeed"
+   }
+  },
+  "omnivamp": {
+   "row": "Omnivamp"
+  },
+  "missingHealthBonus": {
+   "asPct": {
+    "row": "AttackSpeed"
+   },
+   "omnivamp": {
+    "row": "Omnivamp"
+   },
+   "max": {
+    "row": "IncreaseMaxBasedOnMissingHealth"
+   }
+  },
+  "note": "both the Attack Speed and the Omnivamp are read as growing linearly with missing health, up to double at none"
+ },
+ "DA_Swiftstriker19": {
+  "stats": {
+   "asPct": {
+    "row": "TeamAS"
+   }
+  },
+  "pulses": [
+   {
+    "after": {
+     "row": "Period"
+    },
+    "interval": {
+     "row": "Period"
+    },
+    "count": {
+     "row": "Stacks"
+    },
+    "stats": {
+     "asPct": {
+      "row": "SwiftieAS"
+     }
+    }
+   }
+  ],
+  "note": "a Swiftstriker is taken to gain the team's Attack Speed as well as its stacks"
+ },
+ "DA_Trickshot19": {
+  "ricochet": {
+   "count": {
+    "row": "NumRichochets"
+   },
+   "pct": {
+    "row": "RichochetDamage"
+   }
+  },
+  "note": "each attack and ability hit ricochets to the next standing enemy in slot order, each bounce that share of the bounce before it, before mitigation"
+ }
+}

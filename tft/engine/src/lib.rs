@@ -13,6 +13,8 @@ mod driver;
 mod drivers;
 mod enumerate;
 mod fight;
+#[cfg(test)]
+mod fight_tests;
 mod fx;
 mod kit;
 mod pyf;
@@ -336,6 +338,24 @@ fn lol_tft(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     m.add("DRIVERS", drivers)?;
     m.add("NAMES", drivers::NAMES.to_vec())?;
+    // The same registry by set number, and what each driver declared in
+    // `Driver::EXTRAS` (driver name → the other kits tft.cell_spec resolves).
+    let sets = PyDict::new(m.py());
+    for (set, pairs) in drivers::SETS {
+        let by_api = PyDict::new(m.py());
+        for (api, name) in pairs.iter() {
+            by_api.set_item(*api, *name)?;
+        }
+        sets.set_item(*set, by_api)?;
+    }
+    m.add("SET_DRIVERS", sets)?;
+    let extras = PyDict::new(m.py());
+    for (name, keys) in drivers::EXTRAS {
+        if !keys.is_empty() {
+            extras.set_item(*name, keys.to_vec())?;
+        }
+    }
+    m.add("DRIVER_EXTRAS", extras)?;
     m.add("SOURCE_HASH", env!("LOL_TFT_SOURCE_HASH"))?;
     Ok(())
 }

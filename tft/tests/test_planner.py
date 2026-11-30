@@ -217,7 +217,8 @@ class TestEarlyComps(unittest.TestCase):
 
     def test_tiny_or_other_set_snapshots_do_not_enable_the_model(self):
         self.assertFalse(early.supports(SimpleNamespace(set_no=18, units={"tiny": {}}, traits={})))
-        self.assertFalse(early.supports(SimpleNamespace(set_no=19, units=self.snap.units, traits=self.snap.traits)))
+        # Set 19 has its own reference pool (tft/tests/test_s19_board.py); a set without one stays off.
+        self.assertFalse(early.supports(SimpleNamespace(set_no=17, units=self.snap.units, traits=self.snap.traits)))
 
 
 class TestTraitFlexCatalog(unittest.TestCase):

@@ -24,6 +24,10 @@ Numbers come from data, mechanics from code:
 - tft/data/set<N>/item-effects.json, trait-effects.json: which item
   passives and trait bonuses the engine models, as references to the
   data's own rows (so a number change in the data flows through).
+- tft/data/set<N>/kits.json and kits.d/*.json: per-unit model notes, the
+  area radii Riot states only in tooltip prose, and DoT hit periods. kits.d/
+  holds one fragment per slice of drivers while a set is being built
+  (load_kits merges them).
 - tft/data/set<N>/cast-timing.json: every unit's cast and attack timeline
   (cast animation, channel, when the ability takes effect, attack delay
   and recovery), transcribed from TFTraits: a third-party source adopted
@@ -103,12 +107,21 @@ REFRESH_HISTORY_LIMIT = 10
 # Match the user service's RestartSec; longer server delays use the stored guard.
 REFRESH_RETRY_DELAY_SECONDS = 5 * 60
 _FETCH_PROGRESS = ContextVar("tft_fetch_progress", default=None)
-DEFAULT_SET = 18
+DEFAULT_SET = 19
 
 METATFT_URL = "https://data.metatft.com/lookups/TFTSet{set}_latest_en_us.json"
 CDRAGON_BIN = ("https://raw.communitydragon.org/latest/game/characters/"
                "{name}.cdtb.bin.json")
 CDRAGON_TFT = "https://raw.communitydragon.org/latest/cdragon/tft/en_us.json"
+# Before a set has Riot notes it exists only on PBE, where CommunityDragon
+# would export it first.
+CDRAGON_PBE_BIN = ("https://raw.communitydragon.org/pbe/game/characters/"
+                   "{name}.cdtb.bin.json")
+CDRAGON_PBE_TFT = "https://raw.communitydragon.org/pbe/cdragon/tft/en_us.json"
+# Icons by api name, lowercased: kind is champions, traits or items. For a
+# snapshot with no CommunityDragon export (ui_icons).
+METATFT_ICON_URL = "https://cdn.metatft.com/file/metatft/{kind}/{api}.png"
+DATA_CHANGE_HISTORY = 10   # change records a snapshot's meta.json keeps (tft_update.data_changes)
 PATCH_NOTES_INDEX = "https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/"
 PATCH_NOTES_URL = PATCH_NOTES_INDEX + "teamfight-tactics-patch-{slug}/"
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) lol-analysis/0.1 (+github.com/rrogerc/lol-analysis)"
@@ -192,10 +205,21 @@ LEGACY_FRONT_LANES = {"clump": (2, 3, 4), "spread": (0, 3, 6)}
 BACK_LANES = {"clump": (2, 4), "spread": (1, 5)}
 BACK_ROW = 2
 TANK_REFERENCE_DURATION = 20.0
-TANK_REFERENCE_CARRIES = (
-    ("Aphelios", ("DA_GuinsoosRageblade", "DA_KrakensFury", "DA_InfinityEdge")),
-    ("Ahri", ("DA_SpearOfShojin", "DA_JeweledGauntlet", "DA_ArchangelsStaff")),
-)
+# The two itemized 2★ carries whose measured damage sizes the tank
+# benchmark's backline (tank_threats), per set: a 4-cost Attack Marksman with
+# Guinsoo's, Kraken's and Infinity Edge and a 4-cost Magic Caster with
+# Shojin, Jeweled Gauntlet and Archangel's. Set 18's pair was chosen by hand
+# and nothing recorded why those two; Set 19's is PROVISIONAL, picked to the
+# same description (the set's first 4-cost Attack Marksman by name, and Ahri
+# again) so the benchmark runs at all. Their drivers are still stubs, so the
+# budget they measure is plain attacks until slice c4a fills them in, and it
+# moves when it does: confirm the pair before any tank ranking is published.
+TANK_REFERENCE_CARRIES = {
+    18: (("Aphelios", ("DA_GuinsoosRageblade", "DA_KrakensFury", "DA_InfinityEdge")),
+         ("Ahri", ("DA_SpearOfShojin", "DA_JeweledGauntlet", "DA_ArchangelsStaff"))),
+    19: (("DA_Jinx19", ("DA_GuinsoosRageblade", "DA_KrakensFury", "DA_InfinityEdge")),
+         ("DA_19_Ahri", ("DA_SpearOfShojin", "DA_JeweledGauntlet", "DA_ArchangelsStaff"))),
+}
 TANK_THREATS = {
     "mixed": {"label": "Mixed damage", "attackShare": 0.5,
               "spellPhysicalShare": 0.0, "attackInterval": 1.0,
@@ -236,7 +260,10 @@ PRESSURED = ("fighter", "tank")   # objectives whose fights have the dummies att
 # is simulated at 1★ and 2★, the 1–3 costs at 3★ as well: a 3★ 4- or
 # 5-cost is an auto-win, not a build question (Roger's call, 2026-09-05).
 STARS = (1, 2, 3)
-STARS_BY_COST = {1: (1, 2, 3), 2: (1, 2, 3), 3: (1, 2, 3), 4: (1, 2), 5: (1, 2)}
+# Set 19 adds cost 7 (four units, sold from the 5-cost shop tier with a
+# 5-cost's pool of nine copies): the same call as a 5-cost, only more so. Any
+# cost this table does not name gets 1★ and 2★ too (unit_stars).
+STARS_BY_COST = {1: (1, 2, 3), 2: (1, 2, 3), 3: (1, 2, 3), 4: (1, 2), 5: (1, 2), 7: (1, 2)}
 GEOMETRIES = {
     "spread": "four frontliners two lanes apart; area hits depend on the spell radius",
     "clump": "four adjacent frontliners and two backliners; area hits depend on the spell radius",
@@ -475,7 +502,10 @@ def patch_notes_document(html, base_patch):
                and entry["major"].lower() != "related articles" and entry["text"]]
     for entry in entries:
         changes.extend(patch_entry_changes(entry))
-    if not changes:
+    # A set's launch article can have bullets and no arrow line; whether that
+    # is enough is the reconciler's call (reconcile requires changes,
+    # reconcile_launch does not). A page with no bullets is not an article.
+    if not changes and not entries:
         raise ValueError("Riot patch notes contained no readable balance changes")
     return {"patch": patch, "basePatch": base_patch, "updates": parser.updates,
             "revisionSource": "explicit label" if explicit else "dated mid-patch update sequence",
@@ -541,41 +571,36 @@ def _exchange_directories(left, right):
         raise OSError(error, os.strerror(error), right)
 
 
-def cmd_fetch(args, *, automatic=False, prepare=None, progress=None):
-    """Fetch, validate and publish; prepare can warm staged data first."""
-    report = progress or (lambda **fields: None)
-    set_no = args.set
-    previous = load_snapshot(set_no) if automatic else None
-    requested = args.patch
-    if requested:
-        tft_patch_key(requested)
-        base_patch = re.sub(r"[a-z]$", "", requested)
-    else:
-        slug = latest_patch_slug(set_no)
-        if not slug:
-            sys.exit(f"No patch notes found for set {set_no} on the news "
-                     "index: pass --patch explicitly (e.g. 18.1).")
-        base_patch = slug.replace("-", ".")
-    if int(base_patch.split(".")[0]) != set_no:
-        raise ValueError(f"patch {base_patch} does not belong to set {set_no}")
-    print(f"Fetching Riot's patch {base_patch} notes and mid-patch updates …")
-    notes = patch_notes_document(fetch_bytes(PATCH_NOTES_URL.format(
-        slug=base_patch.replace(".", "-"))).decode("utf-8"), base_patch)
-    patch = notes["patch"]
-    report(phase="fetching", targetPatch=patch, message=f"Downloading data for {patch}.")
-    if automatic and tft_patch_key(patch) < tft_patch_key(previous.patch):
-        raise tft_update.ReviewRequired(
-            f"The source reports older patch {patch}; keeping {previous.patch} and retrying on the next check.")
-    if requested and requested not in (base_patch, patch):
-        raise ValueError(f"the current sources describe {patch}, not requested {requested}; "
-                         "use an archived snapshot for historical patches")
-    out_dir = os.path.join(set_dir(set_no), patch)
-    if os.path.exists(os.path.join(out_dir, "metatft.json")) and not args.force:
-        print(f"Set {set_no} patch {patch} is already archived at "
-              f"{os.path.relpath(out_dir)} (use --force to refetch).")
-        return
+def lookup_release(data):
+    """(patch, build) that the lookup's release string names:
+    "rls-19.1.0.6045507.Set19.Shipping.pbe" is ("19.1", 6045507). (None,
+    None) when it names none. MetaTFT extracts every lookup from the PBE
+    client, live sets included (every Set 18 lookup says "pbe"), so the
+    string dates the data; it never says whether the set is live."""
+    release = str((data.get("_metadata") or {}).get("release") or "")
+    match = re.match(r"rls-(\d+)\.(\d+)\.\d+\.(\d+)", release)
+    if not match:
+        return None, None
+    return f"{match.group(1)}.{match.group(2)}", int(match.group(3))
+
+
+def pbe_notes(patch):
+    """patchnotes.json for a snapshot Riot has published no notes for."""
+    return {"patch": patch, "basePatch": patch, "updates": [], "url": None, "changes": [], "notes": [],
+            "revisionSource": "pbe: Riot has published no patch notes for this set yet"}
+
+
+def _set_history(set_no):
+    """What the set's archived snapshots had: an audit (so the set has been
+    live and checked against notes) and a CommunityDragon export."""
+    archived = patch_dirs(set_no)
+    had = lambda name: any(os.path.exists(os.path.join(set_dir(set_no), p, name)) for p in archived)
+    return {"audited": had("audit.json"), "communitydragon": had("communitydragon.json")}
+
+
+def _fetch_lookup(set_no):
     print(f"Fetching MetaTFT lookup for set {set_no} …")
-    data, lookup_source = fetch_source(METATFT_URL.format(set=set_no))
+    data, source = fetch_source(METATFT_URL.format(set=set_no))
     if data.get("_metadata", {}).get("set") != f"TFTSet{set_no}":
         raise ValueError("the lookup returned the wrong TFT set")
     units = real_units(data)
@@ -585,36 +610,150 @@ def cmd_fetch(args, *, automatic=False, prepare=None, progress=None):
           f"{len(data['traits'])} traits; MetaTFT stamp: "
           f"{data.get('_metadata', {}).get('patch')} generated "
           f"{data.get('_metadata', {}).get('generated')}")
+    source["use"] = "stats, roles and ability/item/trait calculations, with audited corrections"
+    return data, source
+
+
+def _publication_summary(set_no, patch, problems):
+    shown = "; ".join(problems[:3]) + (f"; and {len(problems) - 3} more" if len(problems) > 3 else "")
+    return (f"Set {set_no} patch {patch} cannot be published ({len(problems)} problem"
+            f"{'s' if len(problems) != 1 else ''}): {shown}. `cli.py tft check --set {set_no}` "
+            "lists them all; the dashboard keeps its current publication.")
+
+
+def cmd_fetch(args, *, automatic=False, prepare=None, progress=None):
+    """Fetch, validate and publish; prepare can warm staged data first.
+
+    With Riot notes for the patch the snapshot is reconciled against them
+    (automatic runs; the set's first notes by tft_update.reconcile_launch) or
+    needs an audit. A set with no notes yet that has never had an audited
+    snapshot is on PBE: the lookup's release names the patch, the snapshot is
+    recorded as PBE and unverified, and its changes against the previous one
+    are recorded instead of reviewed. Every snapshot then has to pass
+    check_publication; an automatic or preparing run refuses one that fails.
+    """
+    report = progress or (lambda **fields: None)
+    set_no = args.set
+    history = _set_history(set_no)
+    previous = load_snapshot(set_no) if automatic and patch_dirs(set_no) else None
+    requested = args.patch
+    notes = base_patch = None
+    if requested:
+        tft_patch_key(requested)
+        base_patch = re.sub(r"[a-z]$", "", requested)
+    else:
+        slug = latest_patch_slug(set_no)
+        if slug:
+            base_patch = slug.replace("-", ".")
+        elif history["audited"]:
+            sys.exit(f"No patch notes found for set {set_no} on the news "
+                     f"index: pass --patch explicitly (e.g. {set_no}.1).")
+    if base_patch is not None:
+        if int(base_patch.split(".")[0]) != set_no:
+            raise ValueError(f"patch {base_patch} does not belong to set {set_no}")
+        print(f"Fetching Riot's patch {base_patch} notes and mid-patch updates …")
+        try:
+            html = fetch_bytes(PATCH_NOTES_URL.format(slug=base_patch.replace(".", "-")))
+        except HTTPError as error:
+            # A set's first notes appear shortly before it goes live: until
+            # then it is on PBE. A set that has been live always has notes.
+            if error.code != 404 or history["audited"]:
+                raise
+            print(f"  no notes for {base_patch} yet (HTTP 404): treating set {set_no} as PBE")
+            html = None
+        if html is not None:
+            notes = patch_notes_document(html.decode("utf-8"), base_patch)
+    pbe = notes is None
+    data = lookup_source = None
+    if pbe:
+        data, lookup_source = _fetch_lookup(set_no)
+        patch, _ = lookup_release(data)
+        if requested and patch not in (None, base_patch):
+            raise ValueError(f"the lookup describes {patch}, not requested {requested}")
+        patch = patch or base_patch
+        if patch is None:
+            raise ValueError(f"Riot has no notes for set {set_no} and the lookup names no release: "
+                             f"pass --patch (e.g. {set_no}.1)")
+        if requested and requested != patch:
+            raise ValueError(f"set {set_no} has no notes yet, so there is no hotfix {requested}; use {patch}")
+        tft_patch_key(patch)
+        if int(patch.split(".")[0]) != set_no:
+            raise ValueError(f"the lookup's release {patch} does not belong to set {set_no}")
+        print(f"No Riot notes for set {set_no} yet: PBE snapshot {patch} from release "
+              f"{data.get('_metadata', {}).get('release')}")
+    else:
+        patch = notes["patch"]
+    report(phase="fetching", targetPatch=patch, message=f"Downloading data for {patch}.")
+    if automatic and previous is not None and tft_patch_key(patch) < tft_patch_key(previous.patch):
+        raise tft_update.ReviewRequired(
+            f"The source reports older patch {patch}; keeping {previous.patch} and retrying on the next check.")
+    if requested and not pbe and requested not in (base_patch, patch):
+        raise ValueError(f"the current sources describe {patch}, not requested {requested}; "
+                         "use an archived snapshot for historical patches")
+    if automatic and pbe and previous is not None and previous.patch == patch:
+        (_, build), (_, before) = lookup_release(data), lookup_release(previous.raw)
+        if build is not None and before is not None and build < before:
+            raise tft_update.ReviewRequired(
+                f"The lookup reports older build {build} of {patch}; keeping build {before} and retrying on the next check.")
+    out_dir = os.path.join(set_dir(set_no), patch)
+    if os.path.exists(os.path.join(out_dir, "metatft.json")) and not args.force:
+        print(f"Set {set_no} patch {patch} is already archived at "
+              f"{os.path.relpath(out_dir)} (use --force to refetch).")
+        return
+    if data is None:
+        data, lookup_source = _fetch_lookup(set_no)
+    units = real_units(data)
+    cdragon_url, bin_url = (CDRAGON_PBE_TFT, CDRAGON_PBE_BIN) if pbe else (CDRAGON_TFT, CDRAGON_BIN)
     print("Fetching CommunityDragon's set export for source comparison and assets …")
-    cdragon_raw, cdragon_source = fetch_source(CDRAGON_TFT)
-    cdragon = communitydragon_set(cdragon_raw, set_no)
+    cdragon_raw, cdragon_source = fetch_source(cdragon_url)
     cdragon_source["use"] = "asset references and cross-checks; ability calculations are incomplete"
-    lookup_source["use"] = "stats, roles and ability/item/trait calculations, with audited corrections"
-    print("Fetching character bins from Community Dragon …")
+    cdragon = None
+    if history["communitydragon"] or any(s.get("number") == set_no for s in cdragon_raw.get("setData", [])):
+        # A set the export has carried before must still be there.
+        cdragon = communitydragon_set(cdragon_raw, set_no)
+    else:
+        # TFT left the League client in 18.6 and CommunityDragon's League tree
+        # stops at Set 18: a set it never had is a missing source.
+        cdragon_source["missing"] = (f"the export has no set {set_no} (checked "
+                                     f"{datetime.now(timezone.utc).date().isoformat()})")
+        print(f"  no set {set_no} in the export: recorded as a missing source")
     bins = {}
-    for u in units:
-        for asset in u.get("assetNames") or []:
-            name = asset.lower()
-            try:
-                bins[asset] = distill_bin(fetch_json(CDRAGON_BIN.format(name=name)))
-            except HTTPError as e:
-                if e.code != 404:
-                    raise
-                bins[asset] = {"error": "HTTP Error 404: Not Found"}
-    ok = sum(1 for b in bins.values() if b.get("castTime") is not None)
-    print(f"  {len(bins)} bins, {ok} with a cast time")
+    if cdragon is None:
+        print("Skipping character bins: they come from the same CommunityDragon tree, which has no export for this set.")
+        bin_source = {"url": bin_url, "missing": "not requested: CommunityDragon has no export for this set"}
+    else:
+        print("Fetching character bins from Community Dragon …")
+        for u in units:
+            for asset in u.get("assetNames") or []:
+                name = asset.lower()
+                try:
+                    bins[asset] = distill_bin(fetch_json(bin_url.format(name=name)))
+                except HTTPError as e:
+                    if e.code != 404:
+                        raise
+                    bins[asset] = {"error": "HTTP Error 404: Not Found"}
+        ok = sum(1 for b in bins.values() if b.get("castTime") is not None)
+        print(f"  {len(bins)} bins, {ok} with a cast time")
+        bin_source = bin_url if not bins or any("error" not in b for b in bins.values()) \
+            else {"url": bin_url, "missing": "every character bin returned HTTP 404"}
     meta = {"set": set_no, "patch": patch,
             "fetchedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "metatft": data.get("_metadata"),
             "sources": {"metatft": lookup_source, "communitydragon": cdragon_source,
-                        "bins": CDRAGON_BIN, "patchNotes": notes["url"]},
-            "patchNotesUpdates": notes["updates"]}
+                        "bins": bin_source, "patchNotes": notes["url"] if notes else None},
+            "patchNotesUpdates": notes["updates"] if notes else []}
+    if pbe:
+        meta["pbe"] = True
+        lookup_source["use"] = "stats, roles and ability/item/trait calculations (PBE: no notes to audit against)"
     # Download and check in a staging directory. A failed fetch/check must
     # never replace the snapshot that the dashboard is currently using.
     os.makedirs(set_dir(set_no), exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".fetch-", dir=set_dir(set_no)) as staging:
-        for name, content in (("metatft.json", data), ("communitydragon.json", cdragon),
-                              ("bins.json", bins), ("patchnotes.json", notes), ("meta.json", meta)):
+        downloaded = [("metatft.json", data), ("communitydragon.json", cdragon), ("bins.json", bins),
+                      ("patchnotes.json", notes or pbe_notes(patch)), ("meta.json", meta)]
+        for name, content in downloaded:
+            if content is None:
+                continue
             with open(os.path.join(staging, name), "w") as f:
                 json.dump(content, f, separators=(",", ":"), sort_keys=True)
         # Corrections and the review are patch-specific. Never copy them
@@ -623,13 +762,17 @@ def cmd_fetch(args, *, automatic=False, prepare=None, progress=None):
             source = os.path.join(out_dir, name)
             if os.path.exists(source):
                 shutil.copyfile(source, os.path.join(staging, name))
-            elif automatic and name == "overrides.json":
+            elif automatic and name == "overrides.json" and previous is not None:
                 source = os.path.join(previous.dir, name)
                 if os.path.exists(source):
                     # Used only to evaluate the candidate. Reconciliation
                     # must validate every carried correction before publication.
                     shutil.copyfile(source, os.path.join(staging, name))
-        report(phase="validating", message=f"Checking {patch} against the active snapshot and patch notes.")
+
+        def park():
+            pending = os.path.join(set_dir(set_no), ".pending", patch)
+            shutil.copytree(staging, pending, dirs_exist_ok=True)
+            return pending
 
         def unsettled(snapshot):
             """Audit findings that are not current, plus any base-stat disagreement with
@@ -641,31 +784,76 @@ def cmd_fetch(args, *, automatic=False, prepare=None, progress=None):
                     + [d for d in sources["disagreements"] if sources["audited"] and d["status"] == "unreviewed"])
 
         candidate = Snapshot(set_no, patch, directory=staging)
-        needs_review = unsettled(candidate)
-        if automatic and (not candidate.audit or needs_review):
-            try:
-                overrides, audit = tft_update.reconcile(candidate, previous, notes)
-                audit.setdefault("baselineReviewedAt", previous.audit.get("checkedAt"))
-                audit["checkedAt"] = meta["fetchedAt"]
-                for name, content in (("overrides.json", overrides), ("audit.json", audit)):
-                    with open(os.path.join(staging, name), "w") as f:
-                        json.dump(content, f, indent=2)
-                candidate = Snapshot(set_no, patch, directory=staging)
-                needs_review = unsettled(candidate)
-            except Exception:
-                pending = os.path.join(set_dir(set_no), ".pending", patch)
-                shutil.copytree(staging, pending, dirs_exist_ok=True)
-                raise
-        if not candidate.audit or needs_review:
-            pending = os.path.join(set_dir(set_no), ".pending", patch)
-            shutil.copytree(staging, pending, dirs_exist_ok=True)
-            raise ValueError(f"{patch} needs a patch audit before it can be published; "
-                             f"add/update {out_dir}/audit.json and overrides.json. "
-                             f"Downloaded candidate: {pending}. The previous snapshot is unchanged.")
-        if len(candidate.units) != len(units) or len(modeled_units(candidate)) != len(units):
+        if pbe:
+            report(phase="validating", message=f"Checking PBE data for {patch}; Riot has no notes for it yet.")
+        else:
+            report(phase="validating", message=f"Checking {patch} against the active snapshot and patch notes.")
+            needs_review = unsettled(candidate)
+            if automatic and (not candidate.audit or needs_review):
+                try:
+                    if tft_update.launch_applies(previous, candidate, notes, set_audited=history["audited"]):
+                        overrides, audit = tft_update.reconcile_launch(candidate, previous, notes)
+                    else:
+                        overrides, audit = tft_update.reconcile(candidate, previous, notes)
+                        audit.setdefault("baselineReviewedAt", previous.audit.get("checkedAt"))
+                    audit["checkedAt"] = meta["fetchedAt"]
+                    # Keep the hand file's own notes (`_comment`) with its corrections.
+                    staged = os.path.join(staging, "overrides.json")
+                    kept = {}
+                    if os.path.exists(staged):
+                        with open(staged) as f:
+                            kept = {k: v for k, v in json.load(f).items() if k.startswith("_")}
+                    for name, content in (("overrides.json", {**kept, **overrides}), ("audit.json", audit)):
+                        with open(os.path.join(staging, name), "w") as f:
+                            json.dump(content, f, indent=2)
+                    candidate = Snapshot(set_no, patch, directory=staging)
+                    needs_review = unsettled(candidate)
+                except Exception:
+                    park()
+                    raise
+            if not candidate.audit or needs_review:
+                pending = park()
+                raise ValueError(f"{patch} needs a patch audit before it can be published; "
+                                 f"add/update {out_dir}/audit.json and overrides.json, or let "
+                                 f"`cli.py tft refresh` reconcile it. Downloaded candidate: {pending}. "
+                                 "The previous snapshot is unchanged.")
+            meta["verifiedAt"] = meta["fetchedAt"]
+            meta["verification"] = "published patch-note checks passed; see audit.json for remaining source limitations"
+            if candidate.audit.get("setStart"):
+                meta["setStart"] = True
+                meta["verification"] = ("set start: the set's first Riot notes agree with the lookup or became "
+                                        "corrections; values no note mentions come from the lookup (see audit.json "
+                                        "automatic.unreviewedLookupChanges and its source limitations)")
+        # A lookup no review stands behind (PBE, or what a set start accepts
+        # from it) gets the structural checks; every publication the stub guard.
+        problems = check_publication(candidate, full=pbe or bool((candidate.audit or {}).get("setStart")))
+        if problems:
+            summary = _publication_summary(set_no, patch, problems)
+            if automatic or prepare:
+                park()
+                raise tft_update.ReviewRequired(summary)
+            print(f"Warning: {summary}", file=sys.stderr)
+            for problem in problems:
+                print(f"  - {problem}", file=sys.stderr)
+            meta["publicationProblems"] = problems
+        if not pbe and (len(candidate.units) != len(units) or len(modeled_units(candidate)) != len(units)):
             raise ValueError("The new snapshot has missing champion stats or unsupported champions; keeping current builds.")
-        meta["verifiedAt"] = meta["fetchedAt"]
-        meta["verification"] = "published patch-note checks passed; see audit.json for remaining source limitations"
+        if pbe:
+            meta["unverified"] = True
+            meta["verification"] = (f"PBE data: Riot has published no notes for set {set_no}, so nothing was "
+                                    "checked against notes; " + (
+                                        "every unit's spec was built and fought at each simulated star" if not problems
+                                        else f"{len(problems)} publication problems keep it off the dashboard "
+                                             "(publicationProblems)"))
+        # What this lookup changed since the snapshot it replaces, kept with
+        # the earlier records: the Data tab's account of unannounced changes.
+        baseline = previous if previous is not None else load_snapshot(set_no) if patch_dirs(set_no) else None
+        changes = list((baseline.meta.get("dataChanges") if baseline is not None else None) or [])
+        record = tft_update.data_changes(baseline, candidate) if baseline is not None else None
+        if record and record["count"]:
+            changes = (changes + [dict(record, fetchedAt=meta["fetchedAt"])])[-DATA_CHANGE_HISTORY:]
+        if changes:
+            meta["dataChanges"] = changes
         # Prepared HTTP metadata describes the same snapshot that will be
         # activated. The active archive is still untouched if preparation fails.
         candidate.meta = dict(meta)
@@ -673,8 +861,7 @@ def cmd_fetch(args, *, automatic=False, prepare=None, progress=None):
             try:
                 prepare(candidate)
             except BaseException:
-                pending = os.path.join(set_dir(set_no), ".pending", patch)
-                shutil.copytree(staging, pending, dirs_exist_ok=True)
+                park()
                 raise
         with open(os.path.join(staging, "meta.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -711,6 +898,43 @@ def real_units(data):
     return [u for u in units
             if u.get("traits") and u.get("cost") in (1, 2, 3, 4, 5)
             and "hp" in (u.get("stats") or {})]
+
+
+def name_slug(name):
+    """A display name as the lowercase letters and digits a URL, a cache
+    file name and the frontend key a unit by."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def api_core(api, set_no):
+    """The champion's part of a unit api name, without the set's decoration:
+    TFT18_Ahri -> Ahri, TFT18_Lux_Base -> Lux_Base, DA_Elise19 -> Elise,
+    DA_19_Ahri -> Ahri, DA_Akali_TrueDamage19 -> Akali_TrueDamage,
+    DA_Seraphine19_Indie -> Seraphine_Indie. Riot has spelled the set into
+    the name three ways so far (prefix, infix, suffix)."""
+    core = re.sub(rf"^(?:TFT{set_no}_|TFT_|DA_{set_no}_|DA_)", "", api)
+    return re.sub(rf"{set_no}(?=_|$)", "", core).strip("_")
+
+
+def unit_slugs(shop_units, set_no):
+    """{api: slug} for a set's shop units. A unit's slug is its display name
+    (`name_slug`); where two shop units share a name (Set 19's two Akalis)
+    each takes the champion part of its api name instead (akalikda,
+    akalitruedamage). Decided over every shop unit of the file, with or
+    without stats, so a unit's slug never depends on which others loaded."""
+    by_name = {}
+    for u in shop_units:
+        by_name.setdefault(name_slug(u["name"]), []).append(u["apiName"])
+    slugs = {}
+    for slug, apis in by_name.items():
+        for api in apis:
+            slugs[api] = slug if len(apis) == 1 else name_slug(api_core(api, set_no))
+    taken = {}
+    for api, slug in slugs.items():
+        if not slug or slug in taken:
+            raise ValueError(f"units {taken.get(slug)} and {api} of set {set_no} share the slug {slug!r}")
+        taken[slug] = api
+    return slugs
 
 
 def role_kind(tags):
@@ -761,6 +985,55 @@ def override_trait_curve(row, vals):
     return [[c, have[c]] for c in sorted(have)]
 
 
+# How a set's trait tables read. From Set 19 on a trait row lists only some
+# of its columns and the game interpolates linearly between the keys it has:
+# all 13 tooltip cells where holding and interpolating disagree in 19.1 show
+# the interpolated value on the wiki (Encore (2) 25%, Pentakill (3) 15%,
+# Arcanist (2) 25%, Renegade (3) 20%, ...), and a trait's levels are its
+# distinct breakpoints, with same-count variants listed apart (True Damage's
+# A-Side and B-Side, the prismatic tiers). The sets named here keep the
+# reading their archived results were made with: a column holds the last key
+# at or before it, and `levels` has one entry per effect in data order (Set
+# 18's Rival is [1, 1, 2]). Interpolating would move 37 Set 18 breakpoint
+# cells in 11 traits (Riftbeast's capstone rows read nonzero at 3 and 5,
+# Invoker's team regen at 3, Spellweaver, Vanguard, Summoner, Inferno, ...;
+# tft/tests/test_s19_traits.py pins them), so Set 18 keeps holding by set,
+# not because anyone checked that its game held.
+TRAIT_HOLD_SETS = frozenset({18})
+
+
+def trait_curve_at(row, column, interpolate=True):
+    """A trait row's value at a breakpoint column (column 1 is the first
+    breakpoint, column 0 the inactive value). Between two keys the value is
+    interpolated linearly when `interpolate`, else held from the key before;
+    before the first key the first value applies, after the last the last.
+    A trait's own reading is `Snapshot._trait`'s `interpolate` flag; unit rows
+    and a unique trait's star-indexed rows always hold (`curve_at`)."""
+    if not interpolate:
+        return curve_at(row, column)
+    before = None
+    for c, v in row:
+        if c == column:
+            return v
+        if c > column:
+            if before is None:
+                return v
+            c0, v0 = before
+            return v0 + (v - v0) * (column - c0) / (c - c0)
+        before = (c, v)
+    return before[1]
+
+
+def trait_value(trait, row, column):
+    """One row of a loaded trait at a breakpoint column, read the way that
+    trait's table reads (`trait["interpolate"]`)."""
+    return trait_curve_at(row, column, trait.get("interpolate", False))
+
+
+_TOOLTIP_COLUMN = re.compile(r'<TFTCurveTable\b[^>]*?\bcolumn="(\d+)"', re.I)
+_STAR_COUNT = re.compile(r'^\s*\(\d+\s*<img id="icon\.Star"\s*/>\)', re.I)
+
+
 class Snapshot:
     """One archived patch of a set, with hand overrides applied."""
 
@@ -796,12 +1069,18 @@ class Snapshot:
         self.roles = self.raw.get("roleData") or {}
         self.role_names = self.raw.get("roles") or {}
         self.units = {}
+        # shop units the data gives no health for: not simulated, but still
+        # units of the set a driver may read (`kit_source`)
+        self.unfielded = {}
         shop = real_units(self.raw)
+        slugs = unit_slugs(shop, set_no)
         for u in shop:
             unit = self._unit(u)
+            unit["slug"] = slugs[u["apiName"]]
             if unit["stats"]["hp"] is None:
                 print(f"Warning: {u['apiName']} has no health in the data or in "
                       f"overrides.json (\"stats\": {{\"hp\": …}}); skipped", file=sys.stderr)
+                self.unfielded[u["apiName"]] = unit
                 continue
             self.units[u["apiName"]] = unit
         # the rest of the file: summons, transformed forms, monsters: kept
@@ -916,16 +1195,33 @@ class Snapshot:
                 "calcs": self._calcs(v.get("attributeCalcs"), fcurve, fov), "curve": fcurve,
                 "stats": self._stats(v["stats"], fcurve, fov) if v.get("stats") else None,
             }
+        # Every extra ability by its own key, the Adaptor forms included: a
+        # transformed form's kit, a 3★ variant, a summon's second ability.
+        # A driver names the ones it reads in `Driver::EXTRAS` (kit_source).
+        variants = {}
+        for key, v in (u.get("extraAbilities") or {}).items():
+            vov = (ov.get("variants") or {}).get(key) or {}
+            vcurve = self._curve(v, vov)
+            variants[key] = {
+                "name": v.get("name"), "desc": v.get("desc"), "variant": v.get("variant"),
+                "calcs": self._calcs(v.get("attributeCalcs"), vcurve, vov), "curve": vcurve,
+                "stats": self._stats(v["stats"], vcurve, vov) if v.get("stats") else None,
+            }
         return {
             "api": u["apiName"], "name": u["name"], "cost": u["cost"],
             "role": role, "roleName": rd.get("name") or self.role_names.get(role) or role,
             "roleTags": tags, "kind": kind, "attack": "Role.Attack" in tags,
+            # Role.Hybrid (Set 19's Gnar): neither an Attack nor a Magic role.
+            # `attack` stays the engine's either/or (false), and the dummies'
+            # physical share counts a hybrid as half of each (dummies_for).
+            "hybrid": "Role.Hybrid" in tags,
             "resource": (rd.get("resourceType") or "Mana").split(".")[-1],
             "itemKind": rec_kind or kind,
             "objective": OBJECTIVE_BY_KIND[rec_kind or kind],
             "traits": list(u.get("traits") or []),
             "traitApis": list(u.get("traitApiNames") or []),
             "stats": stats, "curve": curve, "calcs": calcs, "forms": forms,
+            "variants": variants,
             "ability": {"name": (u.get("ability") or {}).get("name"),
                         "desc": (u.get("ability") or {}).get("desc")},
             "castTime": ov.get("castTime", b.get("castTime")),
@@ -944,27 +1240,135 @@ class Snapshot:
                 "tags": i.get("tags") or []}
 
     def _trait(self, t):
+        """One trait, with its hand overrides. Besides the data's own fields:
+
+        - `levels`: the breakpoints, ascending and distinct: the counts at
+          which the trait's tier changes. Column N of every curve row is the
+          Nth level (`columns[N - 1]`, which is N), so a context's breakpoint
+          index and the column it reads are the same number.
+        - `styles`: one per level, the style of that level's base variant
+          (1 bronze, 3 silver, 4 gold, 5 prismatic, 6 unique).
+        - `columns`: the curve column each level reads.
+        - `variants`: every effect of the data, in data order, as {"level",
+          "column", "style", "prismatic", "base", "desc"}. A level can have
+          several effects whose `minUnits`/`maxUnits` range is empty on
+          purpose: state-selected variants at one count (True Damage's A-Side
+          and B-Side at 3 and 5 and their prismatic records; Heartsteel's and
+          Pentakill's prismatic 7). The level's base variant is its first
+          non-prismatic effect; another variant reads the one column its own
+          tooltip names (True Damage's prismatic 5 reads column 3), else its
+          level's column. `prismatic` is style 5 and up: a chase tier that in
+          Set 19 a Prismatic Quest grants, never reached by count alone.
+        - `count`: what the levels count, "units" or "stars" (K/DA counts its
+          members' total star levels: every effect's tooltip opens with
+          "(N<star icon>)").
+        - `interpolate`: whether a column between two keys of a row is read
+          linearly (Set 19 on) or held from the key before (TRAIT_HOLD_SETS,
+          and every unique trait, whose table is its unit's star-indexed one).
+          Read rows with `trait_value(trait, row, column)`.
+
+        overrides.json `traits` -> `<api>` may give `curve` (columns to
+        replace), `levels` with `styles` (breakpoints the data lacks: Beach
+        Pop has only a placeholder effect at 0; every level then reads its own
+        column and is its own base variant), and `count`.
+
+        The sets in TRAIT_HOLD_SETS keep their archived shape instead: one
+        level and one style per effect in data order (Set 18's Rival is
+        [1, 1, 2]), each variant its own base reading the column of its index.
+        """
         curve = dict(t.get("curveTable") or {})
         ov = self.overrides["traits"].get(t["apiName"]) or {}
         for row, vals in (ov.get("curve") or {}).items():
             curve[row] = override_trait_curve(curve.get(row), vals)
-        levels = [e["minUnits"] for e in t.get("effects") or []]
-        styles = [e.get("style", 0) for e in t.get("effects") or []]
+        effects = t.get("effects") or []
+        legacy = self.set_no in TRAIT_HOLD_SETS
+
+        def variant(e, level, column, base):
+            style = e.get("style", 0)
+            return {"level": level, "column": column, "style": style,
+                    "prismatic": style >= PRISMATIC_STYLE, "base": base,
+                    "desc": e.get("desc")}
+        if ov.get("levels") is not None:
+            levels = [int(level) for level in ov["levels"]]
+            styles = [int(style) for style in ov.get("styles") or []]
+            if len(styles) != len(levels) or levels != sorted(set(levels)):
+                raise ValueError(f"overrides.json traits {t['apiName']}: `levels` must be ascending "
+                                 f"and distinct, with one `styles` entry per level")
+            variants = [variant({"style": style}, level, i, True)
+                        for i, (level, style) in enumerate(zip(levels, styles), 1)]
+        elif legacy:
+            levels = [e["minUnits"] for e in effects]
+            styles = [e.get("style", 0) for e in effects]
+            variants = [variant(e, e["minUnits"], i, True) for i, e in enumerate(effects, 1)]
+        else:
+            levels = sorted({e["minUnits"] for e in effects})
+            bases = {}
+            for e in effects:
+                current = bases.get(e["minUnits"])
+                if current is None or (current.get("style", 0) >= PRISMATIC_STYLE
+                                       and e.get("style", 0) < PRISMATIC_STYLE):
+                    bases[e["minUnits"]] = e
+            styles = [bases[level].get("style", 0) for level in levels]
+            variants = []
+            for e in effects:
+                own = levels.index(e["minUnits"]) + 1
+                named = {int(c) for c in _TOOLTIP_COLUMN.findall(e.get("desc") or "")}
+                base = e is bases[e["minUnits"]]
+                column = own if base or len(named) != 1 else named.pop()
+                variants.append(variant(e, e["minUnits"], column, base))
+        descs = [(e.get("desc") or "").strip() for e in effects]
+        stars = bool(descs) and all(_STAR_COUNT.match(d) for d in descs)
         return {"api": t["apiName"], "name": t["name"], "type": t.get("type"),
                 "desc": t.get("desc") or "", "curve": curve, "levels": levels,
-                "styles": styles,
+                "styles": styles, "columns": list(range(1, len(levels) + 1)),
+                "variants": variants, "count": ov.get("count") or ("stars" if stars else "units"),
+                "interpolate": not legacy and t.get("type") != "unique",
+                # rows only the tooltip references (Rakan's clone rows); the
+                # curve table wins where both carry one (unique_trait_rows)
+                "values": dict(t.get("curveValues") or {}),
                 "units": [x["unit"] for x in t.get("units") or []]}
 
     def unit(self, key):
-        """A unit by api name or display name (case-insensitive)."""
+        """A unit by api name, display name, slug, or the champion part of
+        its api name (case-insensitive; "ahri" finds TFT18_Ahri and
+        DA_19_Ahri alike). A name two shop units share (Set 19's two
+        Akalis) is an error that lists them: ask by slug or api name."""
         if key in self.units:
             return self.units[key]
         low = key.lower()
+        squashed = name_slug(key)
+        found = {}
         for u in self.units.values():
-            if u["name"].lower() == low or u["api"].lower() == low \
-                    or u["api"].lower().split("_", 1)[-1] == low:
-                return u
+            api = u["api"].lower()
+            if (u["name"].lower() == low or api == low or api.split("_", 1)[-1] == low
+                    or (squashed and squashed in (u.get("slug"),
+                                                  name_slug(api_core(u["api"], self.set_no))))):
+                found[u["api"]] = u
+        if len(found) == 1:
+            return next(iter(found.values()))
+        if found:
+            raise KeyError(f"{key!r} names {len(found)} units in set {self.set_no} patch {self.patch}: "
+                           + ", ".join(f"{api} ({u['slug']})" for api, u in found.items()))
         raise KeyError(f"no unit {key!r} in set {self.set_no} patch {self.patch}")
+
+    def kit_source(self, key):
+        """What a driver's `EXTRAS` key names: (unit, variant key or None).
+
+        The key is the api name of any unit in the file (a shop unit, a
+        summon, a transformed form, one the data has no health for) or the
+        key of one `extraAbilities` entry, which belongs to exactly one
+        unit. A name that is both, or neither, is a KeyError."""
+        unit = self.units.get(key) or self.extras.get(key) or self.unfielded.get(key)
+        owners = [u for group in (self.units, self.extras, self.unfielded) for u in group.values()
+                  if key in (u.get("variants") or {})]
+        if unit is not None and not owners:
+            return unit, None
+        if unit is None and len(owners) == 1:
+            return owners[0], key
+        if unit is None and not owners:
+            raise KeyError(f"no unit or extra ability {key!r} in set {self.set_no} patch {self.patch}")
+        raise KeyError(f"{key!r} is ambiguous in set {self.set_no} patch {self.patch}: "
+                       + ", ".join([unit["api"]] * (unit is not None) + [u["api"] for u in owners]))
 
     def item(self, key):
         if key in self.items:
@@ -1019,8 +1423,47 @@ def load_trait_effects(set_no):
     return _hand_file(set_no, "trait-effects.json")
 
 
+def kit_files(set_no):
+    """kits.json, then every fragment under kits.d/ in name order: the files
+    load_kits merges and cell_paths hashes."""
+    base = os.path.join(set_dir(set_no), "kits.json")
+    return ([base] if os.path.exists(base) else []) + sorted(
+        glob.glob(os.path.join(set_dir(set_no), "kits.d", "*.json")))
+
+
+@lru_cache(maxsize=4)
+def _kits(stamps):
+    merged, owner = {"units": {}}, {}
+    for path, _, _ in stamps:
+        with open(path) as f:
+            doc = json.load(f)
+        for key, value in doc.items():
+            if key != "units":
+                merged.setdefault(key, value)
+        for api, entry in (doc.get("units") or {}).items():
+            if api in owner:
+                raise ValueError(f"{api} has a kit entry in both {os.path.relpath(owner[api])} "
+                                 f"and {os.path.relpath(path)}; a unit belongs to one file")
+            owner[api] = path
+            merged["units"][api] = entry
+    return merged
+
+
 def load_kits(set_no):
-    return _hand_file(set_no, "kits.json")
+    """The per-unit model notes, stated radii and DoT periods: kits.json
+    merged with the fragments of kits.d/ (one file per slice of drivers, each
+    `{"units": {api: entry}}` in kits.json's own per-unit schema), so a
+    slice's entries count from the moment its file exists. A unit may be in
+    one file only. Every cell_spec reads this, so the merged table is kept
+    while the files are unchanged on disk; callers must not modify what they
+    get. A set with neither file has no hand entries."""
+    stamps = []
+    for path in kit_files(set_no):
+        st = os.stat(path)
+        stamps.append((path, st.st_mtime_ns, st.st_size))
+    if not stamps:
+        return {}
+    return _kits(tuple(stamps))
 
 
 @lru_cache(maxsize=4)
@@ -1158,17 +1601,51 @@ def unit_role_kind(unit):
     return unit.get("kind") or role_kind(unit.get("roleTags") or [])
 
 
+# A set's trait-effects.json sets this to say that a single-unit trait (type
+# `unique`) is part of its champion's kit: the unit's driver models it from
+# the trait's rows (`unique_trait_rows`), so the trait is neither a context
+# trait nor unmodeled. Set 19's drivers are written that way; Set 18's were
+# not, and its file leaves the key out.
+UNIQUE_TRAITS_IN_KIT = "_uniqueTraitsModeledByDriver"
+
+
+def driver_modeled_trait(snap, api, trait_fx, unit=None):
+    """The unit whose driver models trait `api`, or None: a unique trait
+    with exactly one unit (that one, when `unit` is given) in a set whose
+    trait-effects.json says unique traits are part of the kit, and with no
+    entry of its own there (an entry means the trait code applies it)."""
+    trait = snap.traits.get(api)
+    if (not trait_fx.get(UNIQUE_TRAITS_IN_KIT) or trait is None or api in trait_fx
+            or trait["type"] != "unique" or len(trait["units"]) != 1):
+        return None
+    owner = trait["units"][0]
+    if unit is not None and unit["api"] != owner:
+        return None
+    return snap.units.get(owner) or snap.unfielded.get(owner) or {"api": owner, "name": owner}
+
+
 def unit_trait_contexts(snap, unit, trait_fx):
-    """{context: [(trait api, breakpoint column)]} for the unit's own
-    traits that have a modeled effect. Unmodeled traits are reported."""
+    """{context: [(trait api, breakpoint)]} for the unit's own traits that
+    have a modeled effect; a breakpoint is an index into the trait's
+    `levels` (1 is the first), which is also the curve column it reads.
+    Unmodeled traits are reported; a unique trait the unit's driver models
+    (`driver_modeled_trait`) is neither.
+
+    "low" is each trait's first level. "high" is its highest level whose
+    base variant is not a prismatic chase tier (style 5+): Set 18's need
+    emblems or a whole board of the trait, Set 19's a Prismatic Quest on top
+    (Heartsteel 7, Pentakill 7, True Damage 5 are same-count variants that
+    never become a level of their own; K/DA 21 and Ionic Spark 10 are levels
+    whose only variant is prismatic). Levels are distinct, so K/DA's "high"
+    is 15 stars whatever the stars are spread over."""
     modeled, unmodeled = [], []
     for api in unit["traitApis"]:
         t = snap.traits.get(api)
         if t is None:
             continue
-        if api in trait_fx and t["levels"]:
+        if api in trait_fx and t["levels"] and trait_fx[api].get("modeled", True):
             modeled.append(api)
-        else:
+        elif driver_modeled_trait(snap, api, trait_fx, unit) is None:
             unmodeled.append(t["name"])
     out = {"bare": [], "low": [], "high": []}
     for api in modeled:
@@ -1198,13 +1675,15 @@ _WARNED_SCALINGS = set()
 
 
 def _warn_scaling(unit_name, calc_name, scaling):
-    """A scaling the engine does not know contributes nothing; say so once
-    rather than fold a silent zero into a fight."""
+    """A scaling the engine does not compute contributes nothing unless the
+    unit's driver hands it in at runtime under the scaling's name; say so
+    once rather than fold a silent zero into a fight."""
     key = (unit_name, calc_name, scaling)
     if key not in _WARNED_SCALINGS:
         _WARNED_SCALINGS.add(key)
         print(f"Warning: {unit_name} {calc_name.split('.')[-1]} scales with {scaling!r}, "
-              f"which the engine does not model (read as 0)", file=sys.stderr)
+              f"which the engine does not compute (read as 0 unless the driver supplies it)",
+              file=sys.stderr)
 
 
 def unit_primary_damage(unit, star):
@@ -1251,8 +1730,12 @@ def tank_threats(snap, star=DUMMY_STAR):
     with zero resists, no traits, and a fixed 20-second window. We retain the
     synthetic backline cadence/split to compare tank builds consistently.
     """
+    carries = TANK_REFERENCE_CARRIES.get(snap.set_no)
+    if not carries:
+        raise ValueError(f"set {snap.set_no} has no tank reference carries: name two itemized carries "
+                         "in tft.TANK_REFERENCE_CARRIES before simulating its tanks")
     references = []
-    for name, items in TANK_REFERENCE_CARRIES:
+    for name, items in carries:
         unit = snap.unit(name)
         dummy = {"slots": [{"hp": FRONT_TANK_DEFENSES["hp"], "armor": 0.0,
                              "mr": 0.0, "kind": "tank"}], "targetDebuffs": {}}
@@ -1316,7 +1799,10 @@ def dummies_for(snap, star=DUMMY_STAR, threat=None):
 
     def median_of(units, kind):
         med = lambda xs: statistics.median(list(xs))
-        casters = [u for u in units if u["stats"]["mana"] > 0 and ROLE_MANA.get(u["kind"], 0) > 0]
+        # the units whose bar the engine fills from attacks: `stats.mana` of an
+        # Ammo or Time unit is a count of attacks or seconds, not a mana cost
+        casters = [u for u in units if u["stats"]["mana"] > 0 and ROLE_MANA.get(u["kind"], 0) > 0
+                   and u.get("resource", "Mana") == "Mana"]
         return {"kind": kind,
                 "hp": round(med(u["stats"]["hp"] * HP_PER_STAR ** (star - 1) for u in units)),
                 "armor": med(u["stats"]["armor"] for u in units),
@@ -1324,7 +1810,11 @@ def dummies_for(snap, star=DUMMY_STAR, threat=None):
                 "ad": round(med(u["stats"]["ad"] * AD_PER_STAR ** (star - 1) for u in units), 1),
                 "as": med(u["stats"]["as"] for u in units),
                 "ability": round(med(unit_primary_damage(u, star) for u in units)),
-                "physicalShare": round(sum(1 for u in units if u["attack"]) / len(units), 2),
+                # Attack roles deal physical damage, Magic roles magic; a
+                # Hybrid role is counted as half of each (provisional: Set 18
+                # had none, and the data only tags the role)
+                "physicalShare": round(sum(1.0 if u["attack"] else 0.5 if u.get("hybrid") else 0.0
+                                           for u in units) / len(units), 2),
                 "manaMax": med(u["stats"]["mana"] for u in casters),
                 "manaStart": med(u["stats"]["initialMana"] for u in casters),
                 "manaPerAttack": med(ROLE_MANA[u["kind"]] for u in casters),
@@ -1463,7 +1953,7 @@ _KNOWN_SCALINGS = ("AttackDamage", "AbilityPower", "HealthMax", "Armor", "MagicR
                    "BasicAttackDamage", "Stack")
 
 
-def kit_spec(unit, star, form=None, extra_rows=None):
+def kit_spec(unit, star, form=None, extra_rows=None, variant=None):
     """A unit's kit for the engine at one star level and form (the merge
     tft.Sheet did): the stats with health and attack damage already
     star-scaled, every curve row at the star, and each calc's terms with
@@ -1474,7 +1964,12 @@ def kit_spec(unit, star, form=None, extra_rows=None):
     with its evidence, currently only the area radii Riot prints in tooltip
     prose with no curve row behind it (`ability_radius_rows`). A row the
     data does publish always wins, so a later patch that adds one takes
-    over from the transcription."""
+    over from the transcription. The unit's own unique-trait rows arrive the
+    same way (`unique_trait_rows`).
+
+    `variant` names one of the unit's extra abilities by its key
+    (`unit["variants"]`): its calcs, rows and stats laid over the unit's
+    own, the way a form's are."""
     calcs, curve, s = unit["calcs"], unit["curve"], unit.get("stats") or {}
     if form is not None and form in (unit.get("forms") or {}):
         fm = unit["forms"][form]
@@ -1482,6 +1977,12 @@ def kit_spec(unit, star, form=None, extra_rows=None):
         curve = {**curve, **fm["curve"]}
         if fm["stats"]:
             s = {**s, **{k: v for k, v in fm["stats"].items() if v is not None}}
+    if variant is not None:
+        vm = unit["variants"][variant]
+        calcs = {**calcs, **vm["calcs"]}
+        curve = {**curve, **vm["curve"]}
+        if vm["stats"]:
+            s = {**s, **{k: v for k, v in vm["stats"].items() if v is not None}}
     base_ad = s.get("ad") or 0.0
     row = {"AD": "AutoAttackDamage", "AP": "AutoAttackDamageAP"}.get(form)
     if row and row in curve:
@@ -1525,13 +2026,21 @@ def kit_spec(unit, star, form=None, extra_rows=None):
                 scaling = term.get("scaling")
                 if not (scaling is None or scaling in _KNOWN_SCALINGS
                         or scaling.endswith(("Calc1", "Calc2", "Calc3", "Calc4"))):
+                    # passed on by name: a driver can supply the value at
+                    # runtime (`f.calc_rt`), and it is 0 when none does
                     _warn_scaling(unit["name"], full, scaling)
-                    scaling = "unknown"
                 pre = term.get("preAdd")
                 if pre is not None:
                     pre = float(pre[min(star, len(pre)) - 1] or 0.0)
-                terms.append({"type": "scaled", "coef": float(coef), "scaling": scaling,
-                              "preAdd": pre, "op": op})
+                scaled = {"type": "scaled", "coef": float(coef), "scaling": scaling,
+                          "preAdd": pre, "op": op}
+                # coef * (scaling + preAdd) + postAdd; `postAddRow` names a
+                # row no table carries and the data's own resolved values
+                # leave it out, so it is not read
+                post = term.get("postAdd")
+                if post is not None:
+                    scaled["postAdd"] = float(post[min(star, len(post)) - 1] or 0.0)
+                terms.append(scaled)
         out_calcs[short] = {"dtype": calc_type(full), "terms": terms}
     stats = {k: s.get(k) for k in ("hp", "ad", "as", "armor", "mr", "mana", "initialMana",
                                    "range", "critChance", "critMult")}
@@ -1647,27 +2156,106 @@ def item_spec(snap, api, item_fx, unit):
     if "hoj" in spec:
         h = spec["hoj"]
         out["hoj"] = [rv(h["adPct"]), rv(h["ap"]), rv(h["omnivamp"]), rv(h["threshold"])]
+    # Set 19 items: adMult / apMult are factors like adapMult; healShieldAmp
+    # a fraction; omnivampAfterShield rides on the item's own shieldAtHp and
+    # hpAtMaxStacks on its own adapPerAttack, so each needs its partner.
+    for k, partner in (("adMult", None), ("apMult", None), ("healShieldAmp", None),
+                       ("omnivampAfterShield", "shieldAtHp"), ("hpAtMaxStacks", "adapPerAttack")):
+        if k in spec:
+            if partner and partner not in spec:
+                raise KeyError(f"{api}: {k} needs the item's own {partner}")
+            out[k] = rv(spec[k])
     if spec.get("note"):
         out["note"] = spec["note"]
     return out
 
 
-def trait_spec(snap, api, col, trait_fx):
-    """One trait at breakpoint column `col` for the engine, per
-    trait-effects.json, every row read at that column."""
+def _unit_position(unit):
+    """Where a unit starts for a positional trait: tanks and fighters in
+    the front two rows, carries behind them (the benchmark's own layout:
+    the unit fights the frontline, a carry from range)."""
+    return "back" if (unit or {}).get("objective", "carry") == "carry" else "front"
+
+
+def _trait_fx_entry(spec, unit):
+    """A trait-effects.json entry with its `byPosition` branch for `unit`
+    folded in: the branch's `stats` join the entry's, its `pulses` follow
+    the entry's, any other key it names replaces the entry's."""
+    branch = (spec.get("byPosition") or {}).get(_unit_position(unit))
+    if not branch:
+        return spec
+    merged = dict(spec)
+    for key, value in branch.items():
+        if key == "stats":
+            merged["stats"] = {**(spec.get("stats") or {}), **value}
+        elif key == "pulses":
+            merged["pulses"] = list(spec.get("pulses") or []) + list(value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def unit_trait_count(snap, unit):
+    """The unit's own non-unique traits: what a trait that counts the active
+    traits on the board (Jazz) is given in a one-unit fight."""
+    return sum(1 for api in dict.fromkeys(unit.get("traitApis") or ())
+               if api in snap.traits and snap.traits[api]["type"] != "unique")
+
+
+def trait_spec(snap, api, col, trait_fx, unit=None):
+    """One trait at breakpoint `col` (1 is its first level) for the engine,
+    per trait-effects.json. Every row reads the column that level reads
+    (`levels`/`columns`), the way the trait's table reads (`trait_value`:
+    linear between keys from Set 19 on), unless a reference pins its own
+    `col`. A reference is a number, a list (summed) or {"row", "col",
+    "minusOne", "scale", "mult", "min", "fromCol", "else", "times",
+    "perOwnTrait"}: `fromCol` makes it read `else` (0) below that
+    breakpoint column, `times` multiplies it by another reference, and
+    `perOwnTrait` by the unit's own non-unique traits (`unit_trait_count`).
+    `unit`, the champion fighting, picks the parts that depend on who holds
+    the trait (`byPosition`, `memberBonus`, `perOwnTrait`)."""
     t = snap.traits[api]
-    spec = trait_fx[api]
+    spec = _trait_fx_entry(trait_fx[api], unit)
     c = t["curve"]
+    column = t["columns"][col - 1] if col - 1 < len(t.get("columns") or ()) else col
 
     def rv(s):
         if isinstance(s, list):
             return sum(rv(x) for x in s)
         if isinstance(s, dict):
-            return row_value(c, dict(s, col=s.get("col", col)))
+            if column < s.get("fromCol", 0):
+                return float(s.get("else", 0.0))
+            row = c.get(s["row"]) or (t.get("values") or {}).get(s["row"])
+            if row is None:
+                raise KeyError(f"row {s['row']!r} missing from curve table")
+            v = trait_value(t, row, s.get("col", column))
+            if s.get("minusOne"):
+                v -= 1.0
+            v *= s.get("scale", 1.0)
+            v *= s.get("mult", 1.0)
+            if "min" in s:   # a multiplier row that is 0 below its breakpoint
+                v = max(v, s["min"])
+            if "times" in s:
+                v *= rv(s["times"])
+            if s.get("perOwnTrait"):
+                v *= float(unit_trait_count(snap, unit)) if unit is not None else 1.0
+            return v
         return float(s)
     own_mult = rv(spec["ownMultiplier"]) if "ownMultiplier" in spec else 1.0
+    stats = dict(spec.get("stats") or {})
+    if "memberBonus" in spec and unit is not None:
+        # Heartsteel: each member grants the team its own bonus. Below
+        # `allFromCol` only the fighting member's own bonus is known to be
+        # on the board; from it on, every member's is.
+        bonus = spec["memberBonus"]
+        members = bonus["members"]
+        chosen = (list(members) if column >= bonus.get("allFromCol", float("inf"))
+                  else [unit["api"]] if unit["api"] in members else [])
+        for member in chosen:
+            for key, ref in members[member].items():
+                stats[f"{key}#{member}"] = ref
     out = {"api": api, "name": t["name"],
-           "stats": [[k, rv(s) * own_mult] for k, s in (spec.get("stats") or {}).items()]}
+           "stats": [[k.split("#")[0], rv(s) * own_mult] for k, s in stats.items()]}
     if "timedStats" in spec:
         out["timedStats"] = []
         for grant in spec["timedStats"]:
@@ -1718,9 +2306,84 @@ def trait_spec(snap, api, col, trait_fx):
         # back exactly as that patch's trait text does (AzirDamageMult).
         out["summoner"] = {k: rv(s) for k, s in spec["summoner"].items()
                            if not (isinstance(s, dict) and s.get("optional") and s["row"] not in c)}
+    # Set 19 traits. The breakpoint itself goes along so a driver can tell
+    # an active trait (`Fight::trait_level`: EDM's and Heartsteel's ability
+    # upgrades); Set 18's specs stay as they were.
+    if snap.set_no not in TRAIT_HOLD_SETS:
+        out["level"] = float(t["levels"][col - 1])
+        out["column"] = float(column)
+    for pulse in spec.get("pulses") or ():
+        resolved = trait_pulse(pulse, rv)
+        if resolved is not None:
+            out.setdefault("pulses", []).append(resolved)
+    for extra in spec.get("bonusDamage") or ():
+        pct = rv(extra["pct"])
+        if pct:
+            out.setdefault("bonusDamage", []).append([pct, extra["type"], extra["label"]])
+    if "execute" in spec:
+        threshold, count = rv(spec["execute"]["threshold"]), rv(spec["execute"]["count"])
+        if threshold and count:
+            out["traitExecute"] = [threshold, count]
+    for key in ("abilityDamageReduction", "hpAfterFirstCast", "encore"):
+        if key in spec and rv(spec[key]):
+            out[key] = rv(spec[key])
+    if "durabilityByMissingHealth" in spec:
+        scaling = spec["durabilityByMissingHealth"]
+        out["durabilityByMissingHealth"] = [rv(scaling["min"]), rv(scaling["max"])]
+    if "missingHealthBonus" in spec:
+        bonus = spec["missingHealthBonus"]
+        out["missingHealthBonus"] = [rv(bonus.get("asPct", 0.0)), rv(bonus.get("omnivamp", 0.0)),
+                                     rv(bonus["max"])]
+    if "ricochet" in spec:
+        count, pct = rv(spec["ricochet"]["count"]), rv(spec["ricochet"]["pct"])
+        if count and pct:
+            out["ricochet"] = [count, pct]
+    if "adapAfterHits" in spec:
+        out["adapAfterHits"] = [rv(spec["adapAfterHits"]["hits"]), rv(spec["adapAfterHits"]["adap"])]
+    if "abilityUpgrade" in spec and rv(spec["abilityUpgrade"]) > 0:
+        out["abilityUpgrade"] = True
+    if "captivate" in spec:
+        cap = spec["captivate"]
+        out["captivate"] = [rv(cap["damageReduction"]), rv(cap["ampPer"]), rv(cap["seconds"]),
+                            rv(cap["healOnDeath"])]
     if spec.get("note"):
         out["note"] = spec["note"]
     return out
+
+
+def trait_pulse(pulse, rv):
+    """One `pulses` entry of trait-effects.json resolved for the engine:
+    grants made at `after` seconds (0 is combat start) and every `interval`
+    after it (0: once), `count` times in all (0: no limit). A grant is any of
+    `stats` (kept for the fight: adPct, ap, adap, asPct, armor, mr, amp, hp),
+    `mana`, `healPct` (of max health), `shield` ({pct of max health or flat,
+    duration; no duration: the whole fight}), `decayingAs` ({pct, duration}:
+    attack speed that falls to nothing over the duration), `stunAll` (seconds,
+    every enemy), `maxHpDot` ({pct, duration}: every enemy takes that share of
+    its max health as magic damage over the duration) and `manaCost` (the
+    ability's mana cost falls by that share of the unit's base bar). None
+    when it grants nothing at this breakpoint."""
+    out = {"after": rv(pulse.get("after", 0.0)), "interval": rv(pulse.get("interval", 0.0)),
+           "count": rv(pulse.get("count", 0.0)), "stats": [], "mana": 0.0, "healPct": 0.0,
+           "shield": [0.0, 0.0, 0.0], "decayingAs": [0.0, 0.0], "stunAll": 0.0,
+           "maxHpDot": [0.0, 0.0], "manaCost": 0.0}
+    for key, ref in (pulse.get("stats") or {}).items():
+        value = rv(ref)
+        if value:
+            out["stats"].append([key, value])
+    for key in ("mana", "healPct", "stunAll", "manaCost"):
+        if key in pulse:
+            out[key] = rv(pulse[key])
+    if "shield" in pulse:
+        shield = pulse["shield"]
+        out["shield"] = [rv(shield.get("pct", 0.0)), rv(shield.get("flat", 0.0)),
+                         rv(shield["duration"]) if "duration" in shield else 1e9]
+    for key in ("decayingAs", "maxHpDot"):
+        if key in pulse:
+            out[key] = [rv(pulse[key]["pct"]), rv(pulse[key]["duration"])]
+    granted = (out["stats"] or out["mana"] or out["healPct"] or out["shield"][0] or out["shield"][1]
+               or out["decayingAs"][0] or out["stunAll"] or out["maxHpDot"][0] or out["manaCost"])
+    return out if granted else None
 
 
 def driver_name(unit):
@@ -1746,6 +2409,67 @@ def ability_radius_rows(unit, kit_hand):
     return {name: float(radius["hexes"])
             for name, radius in (entry.get("radii") or {}).items()
             if radius.get("source") == "tooltip"}
+
+
+UNIQUE_ROW_PREFIX = "Unique."
+
+
+def unique_trait_rows(snap, unit, star):
+    """The rows of the unit's own single-unit traits, as extra kit rows.
+
+    A trait of type `unique` belongs to one champion and is always active
+    while that champion is fielded, so it is part of the kit in everything
+    but where Riot stores its numbers. Most of those tables are the unit's
+    own curve table again (the rows are already in the kit under their own
+    names); the rest exist only on the trait (Dr. Mundo's, Nunu's, Rakan's,
+    Sona's, Teemo's in 19.1). Every row of every unique trait the unit
+    carries is handed to its driver twice:
+
+    - `Unique.<Row>`: read the way a unit row is read, at the fight's star,
+      holding the last column at or below it. Right for the star-indexed
+      tables and for the one-breakpoint tables (columns 0 and 1) alike.
+    - `Unique.<Row>@<column>`: one literal column, for the rare row whose
+      columns are something else (a list of thresholds).
+
+    A row in both `curveTable` and `curveValues` reads from the table. With
+    two unique traits on one unit the first in `traitApis` order wins a
+    shared row name."""
+    rows = {}
+    for api in unit.get("traitApis") or ():
+        trait = snap.traits.get(api)
+        if not trait or trait.get("type") != "unique":
+            continue
+        for name, row in {**(trait.get("values") or {}), **trait["curve"]}.items():
+            if not row:
+                continue
+            value = curve_at(row, star)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                rows.setdefault(f"{UNIQUE_ROW_PREFIX}{name}", float(value))
+            for column, at in row:
+                if isinstance(at, (int, float)) and not isinstance(at, bool):
+                    rows.setdefault(f"{UNIQUE_ROW_PREFIX}{name}@{column:g}", float(at))
+    return rows
+
+
+def extra_kit_specs(snap, driver, star, kit_hand=None):
+    """The other kits a driver reads, {key: kit_spec}: whatever it declared
+    in `Driver::EXTRAS` (the engine lists them as DRIVER_EXTRAS), resolved
+    against the snapshot at the fight's star. A key is a unit api name or an
+    extra ability's key (`Snapshot.kit_source`); one the snapshot lacks is a
+    ValueError here, when the spec is built, not a panic mid-fight. Each kit
+    carries its own unit's unique-trait rows and any tooltip radii the hand
+    file states under that key."""
+    keys = getattr(engine(), "DRIVER_EXTRAS", {}).get(driver) or ()
+    kits = {}
+    for key in keys:
+        try:
+            unit, variant = snap.kit_source(key)
+        except KeyError as error:
+            raise ValueError(f"driver {driver} declares the extra kit {key!r}: {error.args[0]}") from None
+        extra_rows = {**ability_radius_rows({"api": key}, kit_hand or {}),
+                      **unique_trait_rows(snap, unit, star)}
+        kits[key] = kit_spec(unit, star, None, extra_rows, variant)
+    return kits
 
 
 def board_positions(slots, geometry):
@@ -1842,7 +2566,7 @@ def cell_spec(snap, unit, star, geometry, ctx_traits, dummy_spec, duration=None,
     slots = board_positions(
         [dict(s, streams=int(streams[i]) if streams else int(s.get("streams", 1)))
          for i, s in enumerate(dummy_spec["slots"])], geometry)
-    radii = ability_radius_rows(unit, kit_hand)
+    radii = {**ability_radius_rows(unit, kit_hand), **unique_trait_rows(snap, unit, star)}
     kits = {"base": kit_spec(unit, star, None, radii)}
     if unit.get("forms"):
         kits["AD"] = kit_spec(unit, star, "AD", radii)
@@ -1860,11 +2584,18 @@ def cell_spec(snap, unit, star, geometry, ctx_traits, dummy_spec, duration=None,
     kind = unit_role_kind(unit)
     role = {"manaRegen": CASTER_MANA_REGEN if kind == "Caster" else 0.0,
             "asPct": FIGHTER_AS_BY_STAGE[STAGE] if kind == "Fighter" else 0.0}
+    driver = driver or driver_name(unit)
     return {
         "unit": {"api": unit["api"], "name": unit["name"], "kind": kind, "attack": bool(unit["attack"]),
                  "objective": objective, "range": unit["stats"]["range"],
                  "castTime": unit.get("castTime"), "timing": cast_timing_spec(unit, cast_timing),
                  "hasForms": bool(unit.get("forms")),
+                 # what fills the bar. The engine runs Mana (attacks, regen,
+                 # damage taken) and Time (the clock); Ammo, Rage and a
+                 # manaless role open without a bar and are the driver's
+                 "resource": unit.get("resource") or "Mana",
+                 # the kits the driver declared it reads (Driver::EXTRAS)
+                 "extraKits": extra_kit_specs(snap, driver, star, kit_hand),
                  # a copy per spec: handing out the snapshot's own stat dicts
                  # let a caller that edited a summon's numbers (a test tuning
                  # Krug's mini) change them for every later fight in the process
@@ -1877,10 +2608,10 @@ def cell_spec(snap, unit, star, geometry, ctx_traits, dummy_spec, duration=None,
         "targetDebuffs": dummy_spec.get("targetDebuffs", target_debuffs(snap)) if not board else {},
         "dummies": {"critEv": dummy_spec.get("critEv", 1.1), "slots": slots},
         "role": role,
-        "traits": [trait_spec(snap, api, col, trait_fx) for api, col in ctx_traits],
+        "traits": [trait_spec(snap, api, col, trait_fx, unit) for api, col in ctx_traits],
         "pool": [item_spec(snap, api, item_fx, unit) for api in pool],
         "items": [item_spec(snap, api, item_fx, unit) for api in items],
-        "driver": driver or driver_name(unit),
+        "driver": driver,
     }
 
 
@@ -2201,7 +2932,10 @@ def modeled_units(snap):
 
 
 def unit_slug(unit):
-    return re.sub(r"[^a-z0-9]", "", unit["name"].lower())
+    """The unit's key in URLs, cache file names and the frontend: the slug
+    its snapshot gave it (`unit_slugs`: the display name, or the champion
+    part of the api name where two shop units share one)."""
+    return unit.get("slug") or name_slug(unit["name"])
 
 
 def cells(snap=None):
@@ -2219,6 +2953,11 @@ def cell_paths(snap=None):
         if os.path.exists(p):
             with open(p, "rb") as f:
                 base.update(f.read())
+    # the slices' kit fragments feed cell_spec exactly as kits.json does
+    for p in kit_files(snap.set_no):
+        if os.path.basename(os.path.dirname(p)) == "kits.d":
+            with open(p, "rb") as f:
+                base.update(os.path.basename(p).encode() + b"\0" + f.read())
     base.update(json.dumps([FIGHT_DURATION, TANK_DURATION, FRONTLINERS, BACKLINERS,
                             DUMMY_STAR, STAGE, CACHED_ROWS, sorted(SCENARIOS)]).encode())
     paths = {}
@@ -2628,7 +3367,7 @@ def _refresh_summary(state):
     if not isinstance(state, dict) or state.get("status") not in ("ok", "failed", "needs-review", "waiting-not-before"):
         return None
     fields = ("status", "phase", "failedPhase", "startedAt", "finishedAt", "checkedAt",
-              "activePatch", "targetPatch", "exit", "message", "transport", "retryNotBefore")
+              "set", "activePatch", "targetPatch", "exit", "message", "transport", "retryNotBefore")
     result = {key: state[key] for key in fields if key in state}
     if isinstance(result.get("message"), str):
         result["message"] = result["message"][:1000]
@@ -2699,7 +3438,7 @@ def dashboard_ready(snap=None, *, prepared_site=None):
     if not isinstance(before, dict):
         before = None
     files = sorted(os.path.basename(p) for p in cell_paths(snap).values())
-    marker = {"revision": rev, "patch": snap.patch, "cacheFiles": files, "site": site}
+    marker = {"revision": rev, "set": snap.set_no, "patch": snap.patch, "cacheFiles": files, "site": site}
     if before != marker:
         write_json_atomic(path, marker)
     # The old server may still be answering until systemd's reload runs.
@@ -2710,6 +3449,30 @@ def dashboard_ready(snap=None, *, prepared_site=None):
             if (re.fullmatch(r"[a-z0-9]+-s\d-[a-z]+-[a-z]+(?:-[a-z]+)?-[0-9a-f]{16}\.json", filename)
                     and filename not in keep):
                 os.remove(os.path.join(CACHE_DIR, filename))
+
+
+def _published():
+    """{"set", "patch"} of the publication the dashboard serves (its ready
+    marker), or None. A marker from before markers named their set has None
+    for it."""
+    try:
+        with open(os.path.join(CACHE_DIR, ".dashboard-ready")) as f:
+            marker = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(marker, dict) or not marker.get("patch"):
+        return None
+    return {"set": marker.get("set"), "patch": marker["patch"]}
+
+
+def snapshot_status(snap):
+    """The publication labels of a snapshot, for the dashboard and the refresh
+    heartbeat: {"set", "patch", "pbe", "unverified", "setStart", "release"}."""
+    meta = getattr(snap, "meta", None) or {}
+    return {"set": snap.set_no, "patch": snap.patch, "pbe": bool(meta.get("pbe")),
+            "unverified": bool(meta.get("unverified")) or not meta.get("verifiedAt"),
+            "setStart": bool(meta.get("setStart")),
+            "release": (meta.get("metatft") or {}).get("release")}
 
 
 def prepare_dashboard(snap, *, log=_say, progress=None):
@@ -2764,11 +3527,15 @@ def cmd_refresh(args):
         blocker = previous_state.get("reviewBlocker")
         if not isinstance(blocker, dict):
             blocker = _review_blocker(previous_state) if previous_state.get("status") == "needs-review" else None
+        # What the dashboard serves, carried until a run publishes something
+        # else: {"set", "patch", "pbe", "unverified", "setStart", "release"}.
+        published = previous_state.get("published")
         state = {"status": "running", "phase": "checking", "startedAt": now(),
                  "message": "Checking Riot's patch notes and current source data.",
                  "lastSuccessAt": previous_state.get("lastSuccessAt"), "exit": None,
                  "history": history[-REFRESH_HISTORY_LIMIT:], "reviewBlocker": blocker,
-                 "retryNotBefore": None}
+                 "retryNotBefore": None, "set": args.set,
+                 "published": published if isinstance(published, dict) else None}
 
         def report(**fields):
             state.update(fields)
@@ -2803,7 +3570,12 @@ def cmd_refresh(args):
         old_term = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         fetch_progress = _FETCH_PROGRESS.set(report)
         try:
-            report(activePatch=load_snapshot(args.set).patch)
+            # The patch the dashboard serves; after a change of DEFAULT_SET that
+            # can be the old set's until the new one first publishes.
+            active = _published()
+            if active is None and patch_dirs(args.set):
+                active = {"set": args.set, "patch": load_snapshot(args.set).patch}
+            report(activePatch=active and active["patch"], activeSet=active and active["set"])
             prepared = None
 
             def prepare(candidate):
@@ -2824,11 +3596,14 @@ def cmd_refresh(args):
             dashboard_ready(snap, prepared_site=prepared["site"])
             finished = now()
             count = state.get("computedCells", 0)
-            finish(status="ok", phase="complete", activePatch=snap.patch, targetPatch=snap.patch,
+            labels = snapshot_status(snap)
+            finish(status="ok", phase="complete", activePatch=snap.patch, activeSet=snap.set_no,
+                   targetPatch=snap.patch, published=labels,
                    checkedAt=finished, finishedAt=finished, lastSuccessAt=finished, exit=0,
                    reviewBlocker=None, retryNotBefore=None,
                    revision=snapshot_revision(snap),
-                   message=f"Patch {snap.patch} is ready; {count} champion scenarios recalculated.")
+                   message=f"Patch {snap.patch} is ready; {count} champion scenarios recalculated."
+                           + (" PBE data with no Riot notes yet: published unverified." if labels["pbe"] else ""))
             print(state["message"])
         except BaseException as error:
             needs_review = isinstance(error, ReviewRequired)
@@ -2882,8 +3657,29 @@ def cdragon_image_url(asset):
     return "https://raw.communitydragon.org/latest/game/" + re.sub(r"\.tex$", ".png", path)
 
 
-def ui_icons(snap):
-    """Prefer exact game IDs; a display-name fallback must be unambiguous."""
+def metatft_image_url(kind, api):
+    """MetaTFT's CDN icon for a unit (kind "champions"), trait or item, keyed
+    by the api name lowercased; None for anything that is not an api name."""
+    if kind not in ("champions", "traits", "items") or not isinstance(api, str) \
+            or not re.fullmatch(r"[A-Za-z0-9_]+", api):
+        return None
+    return METATFT_ICON_URL.format(kind=kind, api=api.lower())
+
+
+def ui_icons(snap, *, items=False):
+    """{unit api: url}, {trait api: url} (and {item api: url} with `items`).
+
+    From the archived CommunityDragon export: prefer exact game IDs; a
+    display-name fallback must be unambiguous. A snapshot whose meta.json
+    records that export as missing (Set 19: TFT left the League client, and
+    CommunityDragon's League tree stops at Set 18) takes MetaTFT's CDN icon for
+    every api name instead. A snapshot with the export never does, so what an
+    archived set resolves to does not change."""
+    missing = (((getattr(snap, "meta", None) or {}).get("sources") or {}).get("communitydragon") or {})
+    if isinstance(missing, dict) and missing.get("missing"):
+        icons = ({api: metatft_image_url("champions", api) for api in snap.units},
+                 {api: metatft_image_url("traits", api) for api in snap.traits})
+        return icons + ({api: metatft_image_url("items", api) for api in snap.items},) if items else icons
     champions = snap.communitydragon.get("champions", [])
     by_api = {u["apiName"]: u for u in champions}
     units = {}
@@ -2896,6 +3692,9 @@ def ui_icons(snap):
                            if (url := cdragon_image_url(match.get(key)))), None)
     traits = {t["apiName"]: cdragon_image_url(t.get("icon"))
               for t in snap.communitydragon.get("traits", [])}
+    if items:
+        return units, traits, {i["apiName"]: cdragon_image_url(i.get("icon"))
+                               for i in snap.communitydragon.get("items", [])}
     return units, traits
 
 
@@ -2915,9 +3714,12 @@ def trait_description(trait):
         row = trait["curve"].get(attrs.get("row"))
         if not row:
             raise ValueError("missing tooltip curve")
-        columns = [int(attrs["column"])] if "column" in attrs else list(range(1, len(trait["levels"]) + 1))
-        values = [curve_at(row, column) for column in columns]
-        fmt = attrs.get("format", "").lower()
+        columns = ([int(attrs["column"])] if "column" in attrs
+                   else list(trait.get("columns") or range(1, len(trait["levels"]) + 1)))
+        values = [trait_value(trait, row, column) for column in columns]
+        # Set 19's tooltips also spell percent "p" and percentMinusOne "minus1"
+        fmt = {"p": "percent", "minus1": "percentminusone"}.get(attrs.get("format", "").lower(),
+                                                                attrs.get("format", "").lower())
         if fmt not in ("", "percent", "percentminusone", "invertedpercent"):
             raise ValueError("unknown tooltip format")
         if fmt:
@@ -2950,9 +3752,22 @@ def trait_description(trait):
     return "\n\n".join(paragraphs) or None
 
 
+def trait_modeling(snap, api, trait_fx):
+    """The dashboard's {"modeled", "note"} for one trait: its trait-effects
+    entry, or the champion whose driver models it, or not modeled."""
+    trait = snap.traits[api]
+    if api in trait_fx:
+        return {"modeled": bool(trait["levels"]) and trait_fx[api].get("modeled", True),
+                "note": (trait_fx.get(api) or {}).get("note")}
+    owner = driver_modeled_trait(snap, api, trait_fx)
+    if owner is not None:
+        return {"modeled": True, "note": f"Part of {owner['name']}'s kit: modeled by its driver."}
+    return {"modeled": False, "note": "This trait is not modeled in these build results."}
+
+
 def trait_bonus_notes(snap, unit, api, column, trait_fx):
     """Describe the same resolved values supplied to the combat engine."""
-    fx = trait_spec(snap, api, column, trait_fx)
+    fx = trait_spec(snap, api, column, trait_fx, unit)
     number = ui_number
     percent = lambda value: number(value * 100) + "%"
     notes = []
@@ -3029,7 +3844,85 @@ def trait_bonus_notes(snap, unit, api, column, trait_fx):
             notes.append(f"+{percent(bonuses[own[0]] - 1)} {own[1]}.")
         if unit["api"] == "TFT18_Zyra":
             notes.append(f"Plants make {number(bonuses['extraAttacks'])} additional attacks.")
+    notes.extend(_set19_trait_bonus_notes(fx))
     notes.extend(trait_notes(snap, [(api, column)], trait_fx))
+    return notes
+
+
+def _set19_trait_bonus_notes(fx):
+    """trait_bonus_notes for the effect kinds Set 19's traits added."""
+    number = ui_number
+    percent = lambda value: number(value * 100) + "%"
+    notes = []
+    for key, value in fx["stats"]:
+        if key == "critDmg" and value:
+            notes.append(f"+{percent(value)} Critical Strike Damage.")
+        elif key == "omnivamp" and value:
+            notes.append(f"+{percent(value)} Omnivamp.")
+    labels = {"adPct": ("Attack Damage", True), "ap": ("Ability Power", False), "asPct": ("Attack Speed", True),
+              "armor": ("Armor", False), "mr": ("Magic Resist", False), "amp": ("Damage Amp", True),
+              "hp": ("Health", False), "adap": ("Attack Damage and Ability Power", True)}
+    for pulse in fx.get("pulses") or ():
+        grants = [f"+{percent(v) if labels.get(k, ('', False))[1] else number(v)} {labels.get(k, (k,))[0]}"
+                  for k, v in pulse["stats"]]
+        if pulse["mana"]:
+            grants.append(f"{number(pulse['mana'])} Mana")
+        if pulse["healPct"]:
+            grants.append(f"heal {percent(pulse['healPct'])} max Health")
+        pct, flat, duration = pulse["shield"]
+        if pct or flat:
+            amount = " + ".join(([f"{percent(pct)} max Health"] if pct else []) + ([number(flat)] if flat else []))
+            grants.append(f"a {amount} Shield" + (f" for {number(duration)} seconds" if duration < 1e8 else ""))
+        if pulse["decayingAs"][0]:
+            grants.append(f"+{percent(pulse['decayingAs'][0])} Attack Speed decaying over "
+                          f"{number(pulse['decayingAs'][1])} seconds")
+        if pulse["stunAll"]:
+            grants.append(f"stun every enemy for {number(pulse['stunAll'])} seconds")
+        if pulse["maxHpDot"][0]:
+            grants.append(f"every enemy takes {percent(pulse['maxHpDot'][0])} max Health magic damage over "
+                          f"{number(pulse['maxHpDot'][1])} seconds")
+        if pulse["manaCost"]:
+            grants.append(f"abilities cost {percent(pulse['manaCost'])} less Mana")
+        when = "At combat start" if pulse["after"] == 0 else f"After {number(pulse['after'])} seconds"
+        if pulse["interval"]:
+            when += f" and every {number(pulse['interval'])} seconds"
+        if pulse["count"]:
+            when += f" ({number(pulse['count'])} times in all)"
+        notes.append(f"{when}: " + ", ".join(grants) + ".")
+    for pct, kind, line in fx.get("bonusDamage") or ():
+        notes.append(f"{percent(pct)} of the damage dealt again as {kind} damage ({line}).")
+    if "traitExecute" in fx:
+        threshold, count = fx["traitExecute"]
+        notes.append(f"The first {number(count)} enemies below {percent(threshold)} Health are executed.")
+    if fx.get("abilityDamageReduction"):
+        notes.append(f"Takes {percent(fx['abilityDamageReduction'])} less damage from abilities.")
+    if fx.get("hpAfterFirstCast"):
+        notes.append(f"+{percent(fx['hpAfterFirstCast'])} more max Health after the first cast.")
+    if "durabilityByMissingHealth" in fx:
+        low, high = fx["durabilityByMissingHealth"]
+        notes.append(f"{percent(low)} to {percent(high)} Durability, growing with missing Health.")
+    if "missingHealthBonus" in fx:
+        _, _, grow = fx["missingHealthBonus"]
+        notes.append(f"The Attack Speed and Omnivamp grow by up to {percent(grow)} with missing Health.")
+    if "ricochet" in fx:
+        count, pct = fx["ricochet"]
+        notes.append(f"Attacks and ability hits ricochet {number(count)} time{'' if count == 1 else 's'}, "
+                     f"each for {percent(pct)} of the bounce before.")
+    if "adapAfterHits" in fx:
+        hits, pct = fx["adapAfterHits"]
+        notes.append(f"After dealing or taking damage {number(hits)} times, +{percent(pct)} Attack Damage "
+                     f"and +{number(pct * 100)} Ability Power.")
+    if fx.get("encore"):
+        notes.append(f"Ability projectiles fire an extra one at {percent(fx['encore'])} effectiveness "
+                     f"(the unit's driver fires it).")
+    if fx.get("abilityUpgrade"):
+        notes.append("The ability's trait upgrade applies (the unit's driver applies it).")
+    if "captivate" in fx:
+        cut, amp, seconds, heal = fx["captivate"]
+        notes.append(f"Captivated enemies deal {percent(cut)} less damage; +{percent(amp)} Damage Amp per "
+                     f"{number(seconds)} seconds of Captivation" + (f"; a Captivated enemy's death heals "
+                                                                     f"{percent(heal)} max Health" if heal else "")
+                     + ".")
     return notes
 
 
@@ -3038,7 +3931,7 @@ def api_meta(snap=None):
     item_fx = load_item_effects(snap.set_no)
     trait_fx = load_trait_effects(snap.set_no)
     kits = load_kits(snap.set_no)
-    unit_icons, trait_icons = ui_icons(snap)
+    unit_icons, trait_icons, item_icons = ui_icons(snap, items=True)
     units = []
     for u in modeled_units(snap):
         contexts, unmodeled = unit_trait_contexts(snap, u, trait_fx)
@@ -3046,6 +3939,9 @@ def api_meta(snap=None):
             "slug": unit_slug(u), "name": u["name"], "api": u["api"],
             "icon": unit_icons.get(u["api"]),
             "cost": u["cost"], "role": u["roleName"], "kind": u["kind"],
+            # what fills its bar: the UI words casts by it (Ammo and
+            # manaless kits have no mana bar, Time casts on a clock)
+            "resource": u.get("resource") or "Mana",
             "attack": u["attack"], "objective": u["objective"],
             "stars": list(unit_stars(u)),
             "duration": fight_duration(u),
@@ -3072,9 +3968,9 @@ def api_meta(snap=None):
                       "note": spec.get("note")})
     traits = [{"api": api, "name": trait["name"], "icon": trait_icons.get(api),
                "description": trait_description(trait), "levels": trait["levels"], "styles": trait["styles"],
-               "modeled": api in trait_fx and bool(trait["levels"]),
-               "note": (trait_fx.get(api) or {}).get("note") if api in trait_fx
-                       else "This trait is not modeled in these build results."}
+               # what the levels count: "units", or "stars" (K/DA's members' total star levels)
+               "count": trait.get("count") or "units",
+               **trait_modeling(snap, api, trait_fx)}
               for api, trait in sorted(snap.traits.items(), key=lambda pair: pair[1]["name"])]
     return {
         "set": snap.set_no, "patch": snap.patch,
@@ -3082,6 +3978,11 @@ def api_meta(snap=None):
         "metatft": snap.meta.get("metatft"), "fetchedAt": snap.meta.get("fetchedAt"),
         "sources": snap.meta.get("sources", {}), "verifiedAt": snap.meta.get("verifiedAt"),
         "verification": snap.meta.get("verification"),
+        # what the frontend labels the data with: PBE (Riot has no notes for
+        # the set yet) and unverified (nothing checked against notes)
+        **snapshot_status(snap),
+        "dataChanges": (snap.meta.get("dataChanges") or [])[-3:],
+        "itemIcons": {api: item_icons.get(api) for api in pool_items(snap, item_fx)},
         "sourceLimitations": (snap.audit or {}).get("unresolved", []),
         "units": units, "scenarios": list(SCENARIOS.values()),
         "stars": list(STARS), "geometries": GEOMETRIES, "traitContexts": TRAIT_CONTEXTS,
@@ -3128,7 +4029,9 @@ def check_audit(snap, notes):
             findings.append({"unit": "Source review", "api": "", "what": name,
                              "where": "audit " + name, "have": have, "old": [],
                              "new": expected, "status": "differs"})
-    if not audit.get("checks"):
+    # A set-start audit may have none: the launch article can lack an arrow line
+    # that names a modeled field (tft_update.reconcile_launch).
+    if not audit.get("checks") and not audit.get("setStart"):
         findings.append({"unit": "Source review", "api": "", "what": "missing numeric checks",
                          "where": "audit checks", "have": [], "old": [], "new": [], "status": "differs"})
     # Reconciliation also addresses summons and transformed non-shop units.
@@ -3290,23 +4193,186 @@ def check_patch_notes(snap):
     return findings, unmatched
 
 
+PLAIN_DRIVER = "Driver"   # the engine's base driver: attacks only, the cast does nothing
+
+
+def plain_drivers(snap):
+    """The units whose driver models nothing: the unit's own fight, unpressured
+    against the damage dummies for the carry benchmark's length with every event
+    traced, is identical to the same fight on the plain base driver. A stub driver
+    (Set 19's `STUB(set19)` scaffold) is exactly that; every Set 18 driver differs,
+    the attack-only kits (Caitlyn, Kayle, Master Yi) included. Read from the
+    engine's behavior, not its sources, so it holds whatever a stub looks like."""
+    item_fx, trait_fx = load_item_effects(snap.set_no), load_trait_effects(snap.set_no)
+    board = dummies_for(snap)
+    plain = []
+    for unit in modeled_units(snap):
+        star = DUMMY_STAR if DUMMY_STAR in unit_stars(unit) else unit_stars(unit)[0]
+        try:
+            # A kit that only reacts to taking damage (Set 19's Olaf heals on
+            # attack and revives on death) is plain against dummies that never
+            # hit back, so a unit plain there gets a second probe in which
+            # they do. Only a unit plain in both models nothing.
+            for pressure in (False, True):
+                spec = cell_spec(snap, unit, star, "clump", [], board, FIGHT_DURATION, pressure,
+                                 item_fx, trait_fx)
+                own = engine().simulate(spec, True)
+                base = engine().simulate(dict(spec, driver=PLAIN_DRIVER), True)
+                if own != base:
+                    break
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:   # an engine panic is a BaseException
+            continue            # a fight that fails is check_publication's to report
+        if own == base:
+            plain.append(unit)
+    return plain
+
+
+def check_publication(snap, *, full=True):
+    """What stops a snapshot from being published, as one line per problem (an
+    empty list: nothing). Every publication needs the last check; `full` adds
+    the structural ones a lookup with no review behind it (PBE, and the
+    differences a set start accepts from the lookup) has to pass instead of a
+    definition review:
+
+    - the shop roster is the engine's registry for the set: a unit with no
+      driver, or a driver whose unit left the lookup (removed, renamed);
+    - every shop unit has health (the data or overrides.json);
+    - every unit's spec builds at each star it is simulated at, with its own
+      traits at their highest breakpoint and every build-pool item's spec, and
+      one fight runs: a curve row, calc or extra kit a driver, kits.json or an
+      effects file reads that the lookup no longer has fails here;
+    - no driver models nothing (plain_drivers)."""
+    problems = list(check_drivers_modeled(snap))
+    if not full:
+        return problems
+    rel = lambda path: os.path.relpath(path, BASE_DIR)
+    registry = (getattr(engine(), "SET_DRIVERS", None) or {}).get(snap.set_no)
+    shop = {**snap.units, **snap.unfielded}
+    if registry is None:
+        registry = {api: name for api, name in engine().DRIVERS.items() if api in shop}
+    for api in sorted(set(shop) - set(registry)):
+        problems.append(f"{shop[api]['name']} ({api}) is a shop unit with no driver: add one under "
+                        f"{rel(os.path.join(TFT_ENGINE_DIR, 'src', 'drivers'))}/ and rebuild the engine")
+    for api in sorted(set(registry) - set(shop)):
+        problems.append(f"{api} has a driver ({registry[api]}) but is not a shop unit of the lookup any more "
+                        "(removed or renamed): retire or rename its driver")
+    for api, unit in sorted(snap.unfielded.items()):
+        problems.append(f"{unit['name']} ({api}) has no health in the lookup: add \"stats\": {{\"hp\": …}} for it "
+                        f"to {rel(os.path.join(set_dir(snap.set_no), snap.patch, 'overrides.json'))}")
+    item_fx, trait_fx = load_item_effects(snap.set_no), load_trait_effects(snap.set_no)
+    effects = lambda name: rel(os.path.join(set_dir(snap.set_no), name))
+    failure = lambda error: f"{type(error).__name__}: {error}"
+    try:
+        pool = pool_items(snap, item_fx)
+        boards = {"carry": dummies_for(snap), "tank": dummies_for(snap, threat="mixed")}
+    except (KeyboardInterrupt, GeneratorExit):
+        raise
+    except BaseException as error:   # dummies_for reports a set it cannot build with sys.exit
+        return problems + [f"the benchmark's dummies cannot be built ({failure(error)})"]
+    units = sorted((u for u in snap.units.values() if has_driver(u)), key=lambda u: (u["cost"], u["name"], u["api"]))
+    # The hand effect files, once per entry: an item for one unit of each role
+    # (an item can grant by role), a trait at every breakpoint.
+    for api in sorted(set((item_fx.get("items") or {})) - set(snap.items)):
+        problems.append(f"{effects('item-effects.json')} models {api}, which the lookup no longer has")
+    for api in sorted(set(k for k in trait_fx if not k.startswith("_")) - set(snap.traits)):
+        problems.append(f"{effects('trait-effects.json')} models {api}, which the lookup no longer has")
+    holders = list({unit_role_kind(u): u for u in units}.values())
+    for api in pool:
+        try:
+            for unit in holders:
+                item_spec(snap, api, item_fx, unit)
+        except (KeyboardInterrupt, GeneratorExit, SystemExit):
+            raise
+        except BaseException as error:
+            problems.append(f"item {snap.items[api]['name']} ({api}) in {effects('item-effects.json')}: {failure(error)}")
+    broken = set()
+    for api, trait in sorted(snap.traits.items()):
+        if api not in trait_fx or not trait["levels"]:
+            continue
+        try:
+            for column in range(1, len(trait["levels"]) + 1):
+                trait_spec(snap, api, column, trait_fx)
+        except (KeyboardInterrupt, GeneratorExit, SystemExit):
+            raise
+        except BaseException as error:
+            broken.add(api)
+            problems.append(f"trait {trait['name']} ({api}) in {effects('trait-effects.json')}: {failure(error)}")
+    # One fight per unit and star, its own traits at their highest breakpoint
+    # (without a trait already reported); identical failures are grouped.
+    failed = {}
+    for unit in units:
+        contexts, _ = unit_trait_contexts(snap, unit, trait_fx)
+        board = boards["tank" if unit["objective"] == "tank" else "carry"]
+        for star in unit_stars(unit):
+            try:
+                traits = [(api, column) for api, column in contexts["high"] if api not in broken]
+                spec = cell_spec(snap, unit, star, "clump", traits, board, None, None, item_fx, trait_fx)
+                _, result = engine().simulate(spec, False)
+                if not result["t"] > 0:
+                    raise ValueError("the fight did not run")
+            except (KeyboardInterrupt, GeneratorExit, SystemExit):
+                raise
+            except BaseException as error:   # an engine panic is a BaseException
+                failed.setdefault(failure(error), []).append(f"{unit['name']} ({unit['api']}) {star}★")
+    for message, where in failed.items():
+        problems.append(", ".join(where[:4]) + (f" and {len(where) - 4} more" if len(where) > 4 else "")
+                        + f": {message}")
+    return problems
+
+
+def check_drivers_modeled(snap):
+    """The stub guard: [problem] when some unit's driver models nothing
+    (plain_drivers), else []. modeled_units still counts such a unit, so a set
+    whose drivers are being written can be fetched, warmed and tested; only
+    publication refuses it."""
+    try:
+        plain = plain_drivers(snap)
+    except (KeyboardInterrupt, GeneratorExit):
+        raise
+    except BaseException as error:
+        return [f"the driver check cannot run ({type(error).__name__}: {error})"]
+    if not plain:
+        return []
+    names = ", ".join(f"{u['name']} ({u['api']})" for u in plain[:8])
+    return [f"{len(plain)} unit{'s' if len(plain) != 1 else ''} fight exactly like the plain base driver, "
+            f"so their drivers model nothing yet: {names}" + (f" and {len(plain) - 8} more" if len(plain) > 8 else "")
+            + f"; finish them under {os.path.relpath(os.path.join(TFT_ENGINE_DIR, 'src', 'drivers'), BASE_DIR)}/"]
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
 def cmd_status(args):
+    published = _published()
     for set_no in sorted(int(d[3:]) for d in os.listdir(TFT_DATA_DIR)
                          if d.startswith("set") and d[3:].isdigit()) if os.path.isdir(TFT_DATA_DIR) else []:
         for patch in patch_dirs(set_no):
             snap = Snapshot(set_no, patch)
+            status = snapshot_status(snap)
+            label = ("PBE, unverified" if status["pbe"] else "set start" if status["setStart"]
+                     else "audited" if snap.audit else "unverified")
+            marks = [m for m, on in (("default set", set_no == DEFAULT_SET),
+                                      ("on the dashboard", published == {"set": set_no, "patch": patch})) if on]
             print(f"set {set_no} patch {patch}: {len(snap.units)} units, "
                   f"{len(snap.items)} items, {len(snap.traits)} traits, "
                   f"fetched {snap.meta.get('fetchedAt')}, MetaTFT stamp "
-                  f"{(snap.meta.get('metatft') or {}).get('patch')}")
+                  f"{(snap.meta.get('metatft') or {}).get('patch')}"
+                  + (f" {status['release']}" if status["release"] else "")
+                  + f"; {label}" + "".join(f"; {m}" for m in marks)
+                  + (f"; {len(snap.meta['publicationProblems'])} publication problems"
+                     if snap.meta.get("publicationProblems") else ""))
 
 
 def cmd_check(args):
     snap = load_snapshot(args.set, args.patch)
+    status = snapshot_status(snap)
+    if status["pbe"]:
+        print(f"Set {snap.set_no} patch {snap.patch} is PBE data (release {status['release']}): Riot has "
+              "published no notes for it, so there is nothing to check against notes. It is published "
+              "unverified once the publication checks below pass.\n")
     findings, unmatched = check_patch_notes(snap)
     stale = [f for f in findings if f["status"] != "current"]
     for f in findings:
@@ -3332,6 +4398,17 @@ def cmd_check(args):
     if unreviewed and not sources["audited"]:
         print("   This audit predates the source cross-check, so these are reported, not failed. "
               "The next reconciled snapshot has to explain each one.")
+    # What `tft refresh` checks before it publishes; for a snapshot with no
+    # audit (PBE) these are the checks, so they decide the exit status.
+    problems = check_publication(snap, full=not snap.audit or bool(snap.audit.get("setStart")))
+    print(f"\nPublication checks: {'passed' if not problems else f'{len(problems)} problem' + 's' * (len(problems) != 1)}"
+          + (":" if problems else "."))
+    for problem in problems:
+        print(f"   ! {problem}")
+    for record in (snap.meta.get("dataChanges") or [])[-1:]:
+        kinds = ", ".join(f"{len(record[k]['changed'])} {k}" for k in ("units", "traits", "items"))
+        print(f"\nLast recorded lookup change: {record['from'].get('release') or record['from']['patch']} → "
+              f"{record['to'].get('release') or record['to']['patch']}, {record['count']} changes ({kinds} changed).")
     if snap.audit:
         unresolved = snap.audit.get("unresolved", [])
         print(f"\nPatch-note audit: {len(snap.audit.get('checks', []))} explicit checks; "
@@ -3355,13 +4432,17 @@ def cmd_check(args):
         print(json.dumps(snippet, indent=1))
         # a non-zero exit lets the refresh job's heartbeat flag it
         sys.exit(2)
+    if problems:
+        sys.exit(2)
 
 
 def cmd_units(args):
     snap = load_snapshot(args.set, args.patch)
     cast_timing = load_cast_timing(snap.set_no)
+    plain = {u["api"] for u in plain_drivers(snap)}
     for u in sorted(snap.units.values(), key=lambda u: (u["cost"], u["name"])):
-        drv = "driver" if has_driver(u) else "-"
+        # "stub": a registered driver that models nothing yet (plain_drivers)
+        drv = "stub" if u["api"] in plain else "driver" if has_driver(u) else "-"
         s = u["stats"]
         # the bin's cast time, and the cast window (animation + channel) of
         # cast-timing.json during which the unit neither attacks nor gains mana
@@ -3374,10 +4455,32 @@ def cmd_units(args):
               f"  cast {u.get('castTime') if u.get('castTime') is not None else '-'}{window}")
 
 
+def _cli_unit(snap, args):
+    """The unit a fight command names, at a star the data has, or a one-line
+    exit: an unknown or shared name lists what it could mean."""
+    try:
+        unit = snap.unit(args.name)
+    except KeyError as error:
+        sys.exit(error.args[0])
+    # The data's per-star columns are the stars a unit can be simulated at;
+    # unit_stars are the ones the set's dashboard ranks.
+    columns = max((len(term.get("coefficient") or []) for calc in unit["calcs"].values()
+                   for term in calc.get("terms") or []), default=0) or 4
+    if not 1 <= args.star <= columns:
+        sys.exit(f"{unit['name']} has star levels 1 to {columns} in the data; --star {args.star} is not one")
+    if args.star not in unit_stars(unit):
+        print(f"Note: the dashboard ranks {unit['cost']}-cost units at "
+              f"{'/'.join(f'{s}★' for s in unit_stars(unit))} only; {args.star}★ is a what-if.")
+    return unit
+
+
 def cmd_sim(args):
     snap = load_snapshot(args.set, args.patch)
-    unit = snap.unit(args.name)
-    items = [snap.item(x)["api"] for x in args.items]
+    unit = _cli_unit(snap, args)
+    try:
+        items = [snap.item(x)["api"] for x in args.items]
+    except KeyError as error:
+        sys.exit(f"{error.args[0]} in set {snap.set_no} patch {snap.patch}")
     item_fx = load_item_effects(snap.set_no)
     trait_fx = load_trait_effects(snap.set_no)
     contexts, unmodeled = unit_trait_contexts(snap, unit, trait_fx)
@@ -3474,7 +4577,7 @@ def cmd_sim(args):
 
 def cmd_top(args):
     snap = load_snapshot(args.set, args.patch)
-    unit = snap.unit(args.name)
+    unit = _cli_unit(snap, args)
     item_fx = load_item_effects(snap.set_no)
     trait_fx = load_trait_effects(snap.set_no)
     contexts, _ = unit_trait_contexts(snap, unit, trait_fx)
@@ -3504,7 +4607,10 @@ def cmd_top(args):
 
 
 def cmd_warm(args):
-    n = warm(only=args.unit)
+    set_no = getattr(args, "set", None) or DEFAULT_SET
+    # Pruning drops cells the snapshot does not name; warming another set must
+    # not drop the default set's, which the dashboard is built from.
+    n = warm(only=args.unit, snap=load_snapshot(set_no), prune=set_no == DEFAULT_SET)
     if n is None:
         print("Another warm is already running (it holds .cache/tft/lock).")
     elif n == 0:

@@ -26,6 +26,22 @@ pub trait Driver: Clone + Sized + Send {
     /// A channel whose driver spreads its effect over the cast itself
     /// (through `tick` and `f.after`): `cast` runs when the cast starts.
     const LANDS_AT_START: bool = false;
+    /// The other kits this driver reads: a summon, a transformed form, a
+    /// variant ability. Each entry is a unit api name of the set (shop unit
+    /// or not) or the key of an `extraAbilities` entry; tft.cell_spec
+    /// resolves them at the fight's star and `UnitSpec::kit` hands them out.
+    /// A key the snapshot does not have is an error when the spec is built.
+    const EXTRAS: &'static [&'static str] = &[];
+    /// What the opening sheet reports for crit, crit multiplier, precision,
+    /// omnivamp, form and the mana bar (`manaStart`, `manaMax`). True: their
+    /// values right after `init`, like the rest of the sheet, so a form or
+    /// a bar the fight changes later (Elise's Spider bar, Nidalee's Cougar
+    /// bar, Mordekaiser's ultimate omnivamp) is not shown as an opening
+    /// stat. False: their values after the whole fight, Set 18's behavior,
+    /// which its golden fixtures pin (`enumerate::run_fight_raw`). The
+    /// default is the registry's: true for every driver `set19_drivers!`
+    /// lists, false for every other, so no slice file sets it.
+    const OPENING_AT_START: bool = crate::drivers::set19::registered(Self::NAME);
 
     fn new(kit: &Kit, unit: &UnitSpec) -> Self;
 

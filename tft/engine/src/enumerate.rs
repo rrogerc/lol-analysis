@@ -70,18 +70,22 @@ fn run_fight_raw<D: Driver>(spec: &CellSpec, drivers: &Drivers<D>, items: &[&Ite
     }
     D::init(&mut f);
     // the rows report the opening attack damage, ability power, attack
-    // speed, health and resists, but the sheet's crit, precision, omnivamp
-    // and mana as they stand after the fight (a driver's init or cast may
-    // have changed them): what tft._sim_task read off the Python sheet
+    // speed, health and resists. Set 18's drivers report the sheet's crit,
+    // precision, omnivamp and mana as they stand after the fight (a
+    // driver's init or cast may have changed them): what tft._sim_task read
+    // off the Python sheet, and what the golden fixtures pin. Set 19's
+    // report them as they open (`Driver::OPENING_AT_START`).
     let mut opening = f.opening();
     let res = f.run();
-    opening.crit = f.sheet.crit_chance;
-    opening.crit_mult = f.sheet.crit_mult;
-    opening.precision = f.sheet.precision;
-    opening.omnivamp = f.sheet.omnivamp;
-    opening.form = f.sheet.form;
-    opening.mana_start = f.sheet.mana_start;
-    opening.mana_max = f.sheet.mana_max;
+    if !D::OPENING_AT_START {
+        opening.crit = f.sheet.crit_chance;
+        opening.crit_mult = f.sheet.crit_mult;
+        opening.precision = f.sheet.precision;
+        opening.omnivamp = f.sheet.omnivamp;
+        opening.form = f.sheet.form;
+        opening.mana_start = f.sheet.mana_start;
+        opening.mana_max = f.sheet.mana_max;
+    }
     (opening, res)
 }
 

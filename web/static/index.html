@@ -382,9 +382,20 @@
   <div class="card">
     <div class="tft-heading">
       <h2>TFT builds</h2>
-      <span class="sub" id="tft-set-label"></span>
+      <div class="tft-heading-meta">
+        <span class="tft-standing" id="tft-standing" hidden></span>
+        <span class="sub" id="tft-set-label"></span>
+      </div>
     </div>
     <p class="sub tft-intro">Find a champion’s best items, compare carries, or explore early boards and flexible trait combinations.</p>
+    <div class="tft-standing-note" id="tft-standing-note" role="note" hidden>
+      <span id="tft-standing-detail"></span>
+      <details class="tft-details" id="tft-data-changes" hidden>
+        <summary id="tft-data-changes-summary"></summary>
+        <p class="sub" id="tft-data-changes-builds"></p>
+        <ul id="tft-data-changes-list"></ul>
+      </details>
+    </div>
     <div class="tft-refresh" id="tft-refresh" role="status" hidden>
       <strong id="tft-refresh-title"></strong>
       <span id="tft-refresh-detail"></span>
@@ -464,7 +475,7 @@
     <p class="tft-empty" id="tft-board-empty" hidden></p>
     <details class="tft-details" id="tft-board-methodology">
       <summary>How this comparison works</summary>
-      <p class="hint">Each champion uses its best full three-item build from every legal combination in the selected fight. The leaderboard starts with 2★ 4-costs and first trait breakpoints. Best available uses 3★ for 1–3 costs and 2★ for 4–5 costs. The 3★ board only includes 1–3 costs. Formation and trait settings stay the same across the board; active trait bonuses still depend on each champion.</p>
+      <p class="hint">Each champion uses its best full three-item build from every legal combination in the selected fight. The leaderboard starts with 2★ 4-costs and first trait breakpoints. <span id="tft-board-star-method">Best available uses 3★ for 1–3 costs and 2★ for 4–5 costs. The 3★ board only includes 1–3 costs.</span> Formation and trait settings stay the same across the board; active trait bonuses still depend on each champion.</p>
       <p class="hint">Damage ranks by time to clear all targets, then damage for champions that cannot clear. Carries are protected; fighters and assassins also take attacks and casts from their targets. Use the role filter to compare the same pressure conditions. DPS is averaged over the simulated fight. All damage targets start with team-supplied Sunder and Shred.</p>
       <p class="hint">2nd BIS gap compares each champion’s best and second-best distinct three-item builds. It shows how much slower the second build clears, or how much less damage it deals when neither build clears. Tank gaps compare time held, using twice the incoming damage when both builds reach the regular limit. Hover over a gap for the second build’s items and exact results. A dash means a percentage cannot be measured; reaching both survival limits is an observed tie.</p>
       <p class="hint">Tanks rank by how long they hold the enemy formation, including on-death bodies. 60s+ means the fight limit was reached. Those champions are compared again with twice the incoming damage; reaching both limits remains a tie. Effective healing, shields and stuns contribute to survival. Team utility does not change these ranks.</p>
@@ -538,7 +549,7 @@
     <div class="tft-flex-options">
       <label for="tft-flex-min-cost">Minimum unit cost <select id="tft-flex-min-cost"><option value="1">1+ (all units)</option><option value="2">2+ (no 1-costs)</option><option value="3">3+ (no 1- or 2-costs)</option></select></label>
       <label for="tft-flex-frontline">Minimum frontline units <select id="tft-flex-frontline"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></label>
-      <label><input type="checkbox" id="tft-flex-five"> Allow 5-cost supports</label>
+      <label><input type="checkbox" id="tft-flex-five"><span id="tft-flex-five-label"> Allow 5-cost supports</span></label>
     </div>
     <p id="tft-flex-context">No selection shows all core pairs of the chosen cost. Pick one champion to see every partner, or select several to keep them all. Any roles can be selected.</p>
     <p id="tft-flex-gold-target-note" class="hint" hidden>Gold targets: 3★ for every unit of the chosen cost; 1★ for every other unit.</p>
@@ -547,6 +558,13 @@
       <label class="tft-label" for="tft-flex-lock-search">Find a unit to keep</label>
       <input id="tft-flex-lock-search" type="search" placeholder="Champion or trait…" autocomplete="off" aria-controls="tft-flex-lock-list">
       <div id="tft-flex-lock-list" role="group" aria-label="Units to keep on every board"></div>
+    </details>
+    <details class="tft-details" id="tft-flex-unlocks" hidden>
+      <summary id="tft-flex-unlock-summary">Unlocked champions</summary>
+      <p class="hint" id="tft-flex-unlock-note">Locked champions never appear in your shop until you complete their quests.</p>
+      <label class="tft-label" for="tft-flex-unlock-search">Find a locked champion</label>
+      <input id="tft-flex-unlock-search" type="search" placeholder="Champion, trait or quest…" autocomplete="off" aria-controls="tft-flex-unlock-list">
+      <div id="tft-flex-unlock-list" role="group" aria-label="Champions you have unlocked this game"></div>
     </details>
     <details class="tft-details" id="tft-flex-lobby">
       <summary>Typical lobby assumptions and scouting</summary>
@@ -580,9 +598,9 @@
     <p class="tft-empty" id="tft-flex-empty" hidden></p>
     <details class="tft-details">
       <summary>How trait scoring works</summary>
-      <p>Every reached trait counts, including solo traits that activate with one unit. The first reached breakpoint activates a trait; each higher reached breakpoint adds one extra tier. Unfinished breakpoints add no score.</p>
+      <p id="tft-flex-score-note">Every reached trait counts, including solo traits that activate with one unit. The first reached breakpoint activates a trait; each higher reached breakpoint adds one extra tier. Unfinished breakpoints add no score.</p>
       <p>More active traits scores 3 × active traits + extra tiers. Higher verticals scores active traits + 3 × extra tiers. These are unit-selection heuristics; scores do not estimate combat strength.</p>
-      <p>Every board fills exactly 8 team slots with distinct units, keeps all selected cores and kept units, activates at least one trait for each core, and meets your frontline minimum. Solo traits count toward core coverage. A unit that occupies two team slots is counted accordingly.</p>
+      <p id="tft-flex-coverage-note">Every board fills exactly 8 team slots with distinct units, keeps all selected cores and kept units, activates at least one trait for each core, and meets your frontline minimum. Solo traits count toward core coverage. A unit that occupies two team slots is counted accordingly.</p>
       <p>With no champions selected, browse all pairs of the chosen cost. With one selected, browse every same-cost partner for that champion. With two or more selected, keep them all as the core. Any combination of roles is allowed. A 2-cost comp can use at most two 4-cost units; a 3-cost comp can use at most three. The cap includes kept units and support swaps. 4-cost cores have no additional 4-cost limit.</p>
       <p>The search shows up to 6 varied support packages per core group. Comps found with several core groups appear once. These are promising boards from a bounded search, rather than every possible 8-slot roster or a proven global optimum. Sorting compares the comps found by this search. Expand a comp’s swaps to see which reached breakpoints and scores change.</p>
     </details>
@@ -592,10 +610,14 @@
       <p>The total is the average gold spent on shop refreshes plus buying the required units. It collects the whole roster together, accounting for units found in the same shop and copies you buy leaving the bag. It is not the sum of separate unit estimates.</p>
       <p>Uncontested gold assumes you are the only player taking units from the bag. Typical lobby gold subtracts the opponent holdings in the scouting controls from every champion’s bag, then collects your roster from the remaining pool. Other players’ holdings stay fixed during the estimate. Missing copies can make a roster impossible under those assumptions.</p>
       <p>Typical lobby holdings use cached tactics.tools play rates and star-level copy equivalents, scaled by the other-player count and final-board percentage, then rounded to whole copies. Special upgrades and generated units can differ from standard copy equivalents; manual scouting replaces the estimate for a unit. Typical lobby gold is an approximation of your lobby. Both estimates show sampling precision when simulation is used.</p>
-      <p>Every refresh costs 2 gold. No free shops, leveling costs, income, Wisp purchases, or augments are included. Shop-changing traits are assumed inactive during the rolldown.</p>
-      <p>Set 18 alternates shops with 4 and 5 visible champions because a Wisp hides the rightmost champion every other shop. The estimate averages both possible starting phases. Gold is an expectation for the named roster; accepting substitutes can reduce the cost.</p>
+      <p id="tft-flex-refresh-note">Every refresh costs 2 gold. No free shops, leveling costs, income, Wisp purchases, or augments are included. Shop-changing traits are assumed inactive during the rolldown.</p>
+      <p id="tft-flex-phase-note">Set 18 alternates shops with 4 and 5 visible champions because a Wisp hides the rightmost champion every other shop. The estimate averages both possible starting phases. Gold is an expectation for the named roster; accepting substitutes can reduce the cost.</p>
       <div class="tablewrap" id="tft-flex-shop-table"></div>
       <p id="tft-flex-shop-sources"></p>
+    </details>
+    <details class="tft-details" id="tft-flex-limits" hidden>
+      <summary id="tft-flex-limits-summary">What this planner does not model</summary>
+      <ul id="tft-flex-limitations"></ul>
     </details>
   </section>
   <div id="tft-champion-panel">

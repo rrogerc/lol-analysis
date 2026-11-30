@@ -154,6 +154,21 @@ pub struct ItemFx {
     pub cc_immune_duration: Option<f64>,
     pub unstoppable_at_max_stacks: bool,
     pub hoj: Option<(f64, f64, f64, f64)>,
+    // Set 19 items
+    /// "Gain X additional Attack Damage from all sources" (Deathblade): a
+    /// factor on what the unit gains, like `adap_mult` for one stat.
+    pub ad_mult: Option<f64>,
+    /// The same for Ability Power (Rabadon's Deathcap).
+    pub ap_mult: Option<f64>,
+    /// "All healing and shielding applied to the holder is increased by"
+    /// (Crownguard): a fraction.
+    pub heal_shield_amp: Option<f64>,
+    /// Omnivamp for the rest of combat once this item's own `shield_at_hp`
+    /// fires (Bloodthirster).
+    pub omnivamp_after_shield: Option<f64>,
+    /// A fraction of max Health gained when this item's own
+    /// `adap_per_attack` stacks are full (Titan's Resolve).
+    pub hp_at_max_stacks: Option<f64>,
     pub note: Option<String>,
 }
 
@@ -235,6 +250,12 @@ impl ItemFx {
                 Some(v) => Some((v[0], v[1], v[2], v[3])),
                 None => None,
             },
+            // Set 19 items
+            ad_mult: getopt(d, "adMult")?,
+            ap_mult: getopt(d, "apMult")?,
+            heal_shield_amp: getopt(d, "healShieldAmp")?,
+            omnivamp_after_shield: getopt(d, "omnivampAfterShield")?,
+            hp_at_max_stacks: getopt(d, "hpAtMaxStacks")?,
             note: match get(d, "note")? {
                 Some(v) => Some(v.extract()?),
                 None => None,
@@ -356,6 +377,33 @@ pub struct TraitFx {
     pub fae_heal: Option<(f64, f64)>,
     pub summoner: Option<Summoner>,
     pub caustic: Option<(f64, f64)>,
+    // Set 19 traits
+    /// The breakpoint simulated (a unit or star count) and the curve column
+    /// it read; 0 in a spec that leaves them out (Set 18's). Read through
+    /// `Fight::trait_level` / `trait_column` by the drivers.
+    #[allow(dead_code)]
+    pub level: f64,
+    #[allow(dead_code)]
+    pub column: f64,
+    pub pulses: Vec<TraitPulse>,
+    /// (share of each damage dealt, its type, its breakdown line).
+    pub bonus_damage: Vec<(f64, crate::kit::DType, &'static str)>,
+    /// (health share below which an enemy is executed, how many).
+    pub trait_execute: Option<(f64, f64)>,
+    pub ability_damage_reduction: Option<f64>,
+    pub hp_after_first_cast: Option<f64>,
+    pub durability_by_missing_health: Option<(f64, f64)>,
+    pub missing_health_bonus: Option<(f64, f64, f64)>,
+    pub ricochet: Option<(f64, f64)>,
+    pub adap_after_hits: Option<(f64, f64)>,
+    pub encore: Option<f64>,
+    /// The unit's own "<Trait> Upgrade" ability line applies (`Fight::trait_upgrade`).
+    #[allow(dead_code)]
+    pub ability_upgrade: bool,
+    /// Classical: (share of damage a Captivated enemy no longer deals, damage
+    /// amp gained per `seconds` an enemy is Captivated, those seconds, share
+    /// of max health healed when a Captivated enemy dies).
+    pub captivate: Option<(f64, f64, f64, f64)>,
     pub note: Option<String>,
 }
 
@@ -416,12 +464,161 @@ impl TraitFx {
             fae_heal: tuple2(d, "faeHeal")?,
             summoner,
             caustic: tuple2(d, "caustic")?,
+            // Set 19 traits
+            level: getf(d, "level", 0.0)?,
+            column: getf(d, "column", 0.0)?,
+            pulses: getlist(d, "pulses")?.iter()
+                .map(|value| TraitPulse::from_py(&dict_of(value)?)).collect::<PyResult<_>>()?,
+            bonus_damage: bonus_damage(d)?,
+            trait_execute: nonnegative_pair(d, "traitExecute")?,
+            ability_damage_reduction: fraction(d, "abilityDamageReduction")?,
+            hp_after_first_cast: getopt(d, "hpAfterFirstCast")?,
+            durability_by_missing_health: nonnegative_pair(d, "durabilityByMissingHealth")?,
+            missing_health_bonus: tuple3(d, "missingHealthBonus")?,
+            ricochet: nonnegative_pair(d, "ricochet")?,
+            adap_after_hits: nonnegative_pair(d, "adapAfterHits")?,
+            encore: getopt(d, "encore")?,
+            ability_upgrade: truthy(d, "abilityUpgrade")?,
+            captivate: match vecf(d, "captivate")? {
+                Some(v) if v.len() == 4 && v.iter().all(|x| x.is_finite() && *x >= 0.0) && v[2] > 0.0 =>
+                    Some((v[0], v[1], v[2], v[3])),
+                Some(_) => return Err(pyo3::exceptions::PyValueError::new_err(
+                    "captivate: four finite nonnegative numbers with a positive period")),
+                None => None,
+            },
             note: match get(d, "note")? {
                 Some(v) => Some(v.extract()?),
                 None => None,
             },
         })
     }
+}
+
+// Set 19 traits
+
+/// A grant a trait makes at set times in the fight (tft.trait_pulse): at
+/// `after` seconds (0 is combat start), then every `interval` (0: once),
+/// `count` times in all (0: no limit). Every field is a share or an amount
+/// the Python side resolved from the trait's rows; zero grants nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TraitPulse {
+    pub after: f64,
+    pub interval: f64,
+    pub count: f64,
+    pub ad_pct: f64,
+    pub ap: f64,
+    pub as_pct: f64,
+    pub armor: f64,
+    pub mr: f64,
+    pub amp: f64,
+    pub hp: f64,
+    pub mana: f64,
+    /// Healing, a share of max health.
+    pub heal_pct: f64,
+    /// A shield of a share of max health plus a flat amount, for a duration.
+    pub shield_pct: f64,
+    pub shield_flat: f64,
+    pub shield_duration: f64,
+    /// Attack speed that falls linearly to nothing over the duration.
+    pub decaying_as: (f64, f64),
+    /// Seconds every standing enemy is stunned.
+    pub stun_all: f64,
+    /// Every standing enemy takes this share of its max health as magic
+    /// damage over the duration.
+    pub max_hp_dot: (f64, f64),
+    /// The ability's mana cost falls by this share of the unit's base bar.
+    pub mana_cost: f64,
+}
+
+impl TraitPulse {
+    fn from_py(d: &Bound<'_, PyDict>) -> PyResult<Self> {
+        let pair = |key: &str| -> PyResult<(f64, f64)> {
+            Ok(tuple2(d, key)?.unwrap_or((0.0, 0.0)))
+        };
+        let shield = vecf(d, "shield")?.unwrap_or_else(|| vec![0.0, 0.0, 0.0]);
+        let mut p = TraitPulse {
+            after: getf(d, "after", 0.0)?,
+            interval: getf(d, "interval", 0.0)?,
+            count: getf(d, "count", 0.0)?,
+            mana: getf(d, "mana", 0.0)?,
+            heal_pct: getf(d, "healPct", 0.0)?,
+            shield_pct: shield[0],
+            shield_flat: shield[1],
+            shield_duration: shield[2],
+            decaying_as: pair("decayingAs")?,
+            stun_all: getf(d, "stunAll", 0.0)?,
+            max_hp_dot: pair("maxHpDot")?,
+            mana_cost: getf(d, "manaCost", 0.0)?,
+            ..TraitPulse::default()
+        };
+        let numbers = [p.after, p.interval, p.count, p.mana, p.heal_pct, p.shield_pct, p.shield_flat,
+                       p.shield_duration, p.decaying_as.0, p.decaying_as.1, p.stun_all,
+                       p.max_hp_dot.0, p.max_hp_dot.1, p.mana_cost];
+        if shield.len() != 3 || numbers.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "trait pulse values must be finite and nonnegative"));
+        }
+        for (key, value) in pairs(d, "stats")? {
+            match key {
+                StatKey::AdPct => p.ad_pct += value,
+                StatKey::Ap => p.ap += value,
+                StatKey::Adap => {
+                    p.ad_pct += value;
+                    p.ap += value * 100.0;
+                }
+                StatKey::AsPct => p.as_pct += value,
+                StatKey::Armor => p.armor += value,
+                StatKey::Mr => p.mr += value,
+                StatKey::Amp => p.amp += value,
+                StatKey::Hp => p.hp += value,
+                _ => return Err(pyo3::exceptions::PyValueError::new_err("unsupported trait pulse stat")),
+            }
+        }
+        Ok(p)
+    }
+}
+
+fn nonnegative_pair(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<(f64, f64)>> {
+    match tuple2(d, key)? {
+        Some((a, b)) if a.is_finite() && b.is_finite() && a >= 0.0 && b >= 0.0 => Ok(Some((a, b))),
+        Some(_) => Err(pyo3::exceptions::PyValueError::new_err(format!("{key}: finite nonnegative pair"))),
+        None => Ok(None),
+    }
+}
+
+fn fraction(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<f64>> {
+    match getopt(d, key)? {
+        Some(v) if v.is_finite() && (0.0..=1.0).contains(&v) => Ok(Some(v)),
+        Some(_) => Err(pyo3::exceptions::PyValueError::new_err(format!("{key}: a fraction between 0 and 1"))),
+        None => Ok(None),
+    }
+}
+
+/// `bonusDamage`: [[share, type, line], ...]. The line names the damage in
+/// the breakdown; the engine knows the ones Set 19's traits use.
+fn bonus_damage(d: &Bound<'_, PyDict>) -> PyResult<Vec<(f64, crate::kit::DType, &'static str)>> {
+    let mut out = Vec::new();
+    for entry in getlist(d, "bonusDamage")? {
+        let pct: f64 = entry.get_item(0)?.extract()?;
+        let kind: String = entry.get_item(1)?.extract()?;
+        let line: String = entry.get_item(2)?.extract()?;
+        let dtype = match kind.as_str() {
+            "true" => crate::kit::DType::True,
+            "magic" => crate::kit::DType::Magic,
+            "physical" => crate::kit::DType::Physical,
+            _ => return Err(pyo3::exceptions::PyValueError::new_err(format!("bonusDamage type {kind:?}"))),
+        };
+        let line: &'static str = match line.as_str() {
+            "true damage" => "true damage",
+            "infernal idol" => "infernal idol",
+            _ => return Err(pyo3::exceptions::PyValueError::new_err(format!("bonusDamage line {line:?}"))),
+        };
+        if !pct.is_finite() || pct < 0.0 {
+            return Err(pyo3::exceptions::PyValueError::new_err("bonusDamage share must be finite and nonnegative"));
+        }
+        out.push((pct, dtype, line));
+    }
+    Ok(out)
 }
 
 /// The role's own contribution (tft.build_fx's first lines).
@@ -504,11 +701,43 @@ pub struct Fx {
     pub cc_immune_duration: f64,
     pub unstoppable_at_max_stacks: bool,
     pub hojs: Vec<(f64, f64, f64, f64)>,
+    // Set 19 items
+    /// Deathblade's factor on gained attack damage: 1 plus every copy's extra.
+    pub ad_mult: f64,
+    /// Rabadon's Deathcap's factor on gained ability power, likewise.
+    pub ap_mult: f64,
+    /// Crownguard's increase to every heal and shield on the unit, summed.
+    pub heal_shield_amp: f64,
+    /// (index into `shield_at_hp`, omnivamp): granted once that shield fired.
+    pub omnivamp_after_shield: Vec<(usize, f64)>,
+    /// (the item's max stacks, fraction of max Health): Titan's at full stacks.
+    pub hp_at_max_stacks: Vec<(f64, f64)>,
     pub heal_on_takedown: f64,
     pub mana_on_takedown: f64,
     pub fae_heal: Option<(f64, f64)>,
     pub summoner: Option<Summoner>,
     pub caustic: Option<(f64, f64)>,
+    // Set 19 traits
+    pub trait_pulses: Vec<TraitPulse>,
+    pub bonus_damage: Vec<(f64, crate::kit::DType, &'static str)>,
+    pub trait_execute: Option<(f64, f64)>,
+    /// Multiplies every hit the unit takes that is not an attack.
+    pub ability_damage_taken: f64,
+    /// Max health gained after the first cast, as a share of the health the
+    /// percentage pool applies to.
+    pub hp_after_first_cast: f64,
+    /// (durability at full health, at none): linear in missing health.
+    pub durability_by_missing_health: Vec<(f64, f64)>,
+    /// (attack speed, omnivamp, how far they grow at no health): each grows
+    /// by up to that share of itself with missing health.
+    pub missing_health_bonus: Vec<(f64, f64, f64)>,
+    /// (ricochets, share of the previous bounce each deals).
+    pub ricochet: Option<(f64, f64)>,
+    /// (damage instances dealt or taken, attack damage and ability power gained once).
+    pub adap_after_hits: Vec<(f64, f64)>,
+    /// Encore: the extra projectile's effectiveness, for the drivers that fire one.
+    pub encore: f64,
+    pub captivate: Option<(f64, f64, f64, f64)>,
     pub notes: Vec<String>,
 }
 
@@ -536,7 +765,15 @@ impl Default for Fx {
             untargetable_at_hp: Vec::new(), mana_at_hp: Vec::new(), adap_per_hit: false,
             ionic_spark: 0.0, ally_heal_pct: 0.0, hojs: Vec::new(), heal_on_takedown: 0.0,
             cc_immune_duration: 0.0, unstoppable_at_max_stacks: false,
+            // Set 19 items
+            ad_mult: 1.0, ap_mult: 1.0, heal_shield_amp: 0.0,
+            omnivamp_after_shield: Vec::new(), hp_at_max_stacks: Vec::new(),
             mana_on_takedown: 0.0, fae_heal: None, summoner: None, caustic: None,
+            // Set 19 traits
+            trait_pulses: Vec::new(), bonus_damage: Vec::new(), trait_execute: None,
+            ability_damage_taken: 1.0, hp_after_first_cast: 0.0,
+            durability_by_missing_health: Vec::new(), missing_health_bonus: Vec::new(),
+            ricochet: None, adap_after_hits: Vec::new(), encore: 0.0, captivate: None,
             notes: Vec::new(),
         }
     }
@@ -718,6 +955,25 @@ impl Fx {
         if let Some(x) = it.hoj {
             self.hojs.push(x);
         }
+        // Set 19 items. Copies add their extra percentages, as Blue Buff's
+        // do in Set 18 (`adap_mult`).
+        if let Some(v) = it.ad_mult {
+            self.ad_mult += v - 1.0;
+        }
+        if let Some(v) = it.ap_mult {
+            self.ap_mult += v - 1.0;
+        }
+        if let Some(v) = it.heal_shield_amp {
+            self.heal_shield_amp += v;
+        }
+        // Paired with this item's own entries, pushed above: traits apply
+        // after every item, so the index stays this copy's.
+        if let (Some(v), Some(_)) = (it.omnivamp_after_shield, it.shield_at_hp) {
+            self.omnivamp_after_shield.push((self.shield_at_hp.len() - 1, v));
+        }
+        if let (Some(v), Some((_, max_stacks, _))) = (it.hp_at_max_stacks, it.adap_per_attack) {
+            self.hp_at_max_stacks.push((max_stacks, v));
+        }
         if let Some(n) = &it.note {
             self.notes.push(format!("{}: {}", it.name, n));
         }
@@ -806,6 +1062,36 @@ impl Fx {
         if let Some(x) = t.caustic {
             self.caustic = Some(x);
         }
+        // Set 19 traits
+        self.trait_pulses.extend_from_slice(&t.pulses);
+        self.bonus_damage.extend_from_slice(&t.bonus_damage);
+        if let Some(x) = t.trait_execute {
+            self.trait_execute = Some(x);
+        }
+        if let Some(v) = t.ability_damage_reduction {
+            self.ability_damage_taken *= 1.0 - v;
+        }
+        if let Some(v) = t.hp_after_first_cast {
+            self.hp_after_first_cast += v;
+        }
+        if let Some(x) = t.durability_by_missing_health {
+            self.durability_by_missing_health.push(x);
+        }
+        if let Some(x) = t.missing_health_bonus {
+            self.missing_health_bonus.push(x);
+        }
+        if let Some(x) = t.ricochet {
+            self.ricochet = Some(x);
+        }
+        if let Some(x) = t.adap_after_hits {
+            self.adap_after_hits.push(x);
+        }
+        if let Some(v) = t.encore {
+            self.encore += v;
+        }
+        if let Some(x) = t.captivate {
+            self.captivate = Some(x);
+        }
         if let Some(n) = &t.note {
             self.notes.push(format!("{}: {}", t.name, n));
         }
@@ -814,7 +1100,9 @@ impl Fx {
     /// Fx.durability: the composed value before any fight-time buff.
     pub fn durability(&self) -> f64 {
         combined_durability(self.durabilities.iter().copied()
-            .chain(self.durability_by_health.iter().map(|(low, _, _)| *low)))
+            .chain(self.durability_by_health.iter().map(|(low, _, _)| *low))
+            // Set 19 traits: at full health
+            .chain(self.durability_by_missing_health.iter().map(|(full, _)| *full)))
     }
 
     /// The Summoner rows with Python's `.get(key, default)` reading.

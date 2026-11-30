@@ -2864,14 +2864,14 @@ class TestRefreshPublication(unittest.TestCase):
         newer_dir = self.active.with_name("18.1e")
         shutil.copytree(self.active, newer_dir)
         self.mock_downloads()
-        self.assertEqual(tft.load_snapshot().patch, "18.1e")
+        self.assertEqual(tft.load_snapshot(18).patch, "18.1e")
         before = (self.active / "meta.json").read_bytes()
         with patch.object(tft, "fetch_source") as fetch, patch.object(tft, "warm") as warm:
             with self.assertRaisesRegex(ReviewRequired, "older patch 18.1d"):
                 tft.cmd_fetch(SimpleNamespace(set=18, patch=None, force=True), automatic=True)
         fetch.assert_not_called()
         warm.assert_not_called()
-        self.assertEqual(tft.load_snapshot().patch, "18.1e")
+        self.assertEqual(tft.load_snapshot(18).patch, "18.1e")
         self.assertEqual((self.active / "meta.json").read_bytes(), before)
 
     def test_known_hotfix_is_reconciled_before_publication(self):
@@ -2889,7 +2889,7 @@ class TestRefreshPublication(unittest.TestCase):
         prepared = []
 
         def prepare(candidate):
-            self.assertEqual(tft.load_snapshot().patch, "18.1d")
+            self.assertEqual(tft.load_snapshot(18).patch, "18.1d")
             self.assertEqual(tft.curve_at(candidate.unit("Amumu")["curve"]["PassiveHealPercent"], 2), .03)
             prepared.append(candidate.patch)
 
@@ -2897,7 +2897,7 @@ class TestRefreshPublication(unittest.TestCase):
         self.assertEqual(prepared, ["18.1e"])
         self.assertEqual(result.patch, "18.1e")
         self.assertEqual((self.active / "overrides.json").read_bytes(), before)
-        self.assertEqual(tft.load_snapshot().patch, "18.1e")
+        self.assertEqual(tft.load_snapshot(18).patch, "18.1e")
         self.assertTrue(all(f["status"] == "current" for f in tft.check_patch_notes(result)[0]))
 
     def test_communitydragon_only_change_reaches_the_reconciler(self):

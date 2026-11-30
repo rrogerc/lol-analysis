@@ -4,6 +4,7 @@
 //! (or, for a single fight, the build's items).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -73,6 +74,45 @@ impl Objective {
             "tank" => Objective::Tank,
             _ => return Err(PyValueError::new_err(format!("objective {s:?}"))),
         })
+    }
+}
+
+/// What fills the unit's bar, from its role's `resourceType` in the data.
+/// `Mana` is the bar attacks, regeneration and damage taken fill, and a
+/// full one casts. No other resource has a mana bar: the fight opens with
+/// `sheet.mana_max` at zero, so mana from any source does nothing, and
+/// `kit.stats.mana` keeps the data's number (a bar size, a count of
+/// attacks). `Time` the engine also runs, by the clock (`Fight::time_bar`).
+/// The rest are the driver's (the role text says only "Specialists generate
+/// resources in a unique way"): it counts for itself and asks for a cast
+/// with `Fight::request_cast` where its kit has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resource {
+    Mana,
+    /// A number of attacks (Caitlyn, Master Yi in Set 18).
+    Ammo,
+    /// A bar the unit's own passive fills (Set 18's Gnar).
+    Rage,
+    /// A bar that fills with time: `kit.stats.mana` long, gaining the kit's
+    /// `ResourcePerSecond` row a second (1 without the row), casting when
+    /// full.
+    Time,
+    /// `Role.Manaless`: no bar at all.
+    None,
+    /// A resource type this engine has no name for yet: the driver's too.
+    Other,
+}
+
+impl Resource {
+    pub fn parse(s: &str) -> Resource {
+        match s {
+            "Mana" => Resource::Mana,
+            "Ammo" => Resource::Ammo,
+            "Rage" => Resource::Rage,
+            "Time" => Resource::Time,
+            "None" => Resource::None,
+            _ => Resource::Other,
+        }
     }
 }
 
@@ -152,9 +192,15 @@ pub struct UnitSpec {
     pub timing_ad: Option<CastTiming>,
     pub timing_ap: Option<CastTiming>,
     pub has_forms: bool,
+    /// What fills the bar; a spec without the field is a mana unit.
+    pub resource: Resource,
     /// Stats of the set's non-shop units (summons, transformed forms) a
     /// driver may read: Yorick's spirit, Krug's kruglette.
     pub extras: HashMap<String, Stats>,
+    /// The kits the driver declared in `Driver::EXTRAS`, at this fight's
+    /// star: stats, star-scaled health and attack damage, rows and calcs.
+    #[allow(dead_code)]
+    pub extra_kits: HashMap<String, Arc<Kit>>,
 }
 
 impl UnitSpec {
@@ -163,6 +209,14 @@ impl UnitSpec {
         if let Some(ex) = getd(d, "extras")? {
             for (k, v) in ex.iter() {
                 extras.insert(k.extract::<String>()?, Stats::from_py(&dict_of(&v)?)?);
+            }
+        }
+        let mut extra_kits = HashMap::new();
+        if let Some(kits) = getd(d, "extraKits")? {
+            for (k, v) in kits.iter() {
+                let key: String = k.extract()?;
+                let kit = Kit::from_py(&dict_of(&v)?, &key)?;
+                extra_kits.insert(key, Arc::new(kit));
             }
         }
         let timing = getd(d, "timing")?;
@@ -190,7 +244,9 @@ impl UnitSpec {
             timing_ad: timing_of("AD")?,
             timing_ap: timing_of("AP")?,
             has_forms: truthy(d, "hasForms")?,
+            resource: Resource::parse(&gets(d, "resource", "Mana")?),
             extras,
+            extra_kits,
         })
     }
 
@@ -198,6 +254,17 @@ impl UnitSpec {
         match self.extras.get(api) {
             Some(s) => s,
             None => panic!("{}: the spec carries no stats for {api}", self.name),
+        }
+    }
+
+    /// One of the kits the driver listed in `Driver::EXTRAS`. Cheap to
+    /// clone, so a driver keeps it next to the ids it resolved in it.
+    #[allow(dead_code)]
+    pub fn kit(&self, key: &str) -> Arc<Kit> {
+        match self.extra_kits.get(key) {
+            Some(kit) => Arc::clone(kit),
+            None => panic!("{}: the spec carries no kit for {key} (is it in the driver's EXTRAS?)",
+                           self.name),
         }
     }
 }

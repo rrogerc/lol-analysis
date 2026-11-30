@@ -5,7 +5,7 @@ Engineering reference for `lol-analysis`: League of Legends and Teamfight Tactic
 ## Setup
 
 - **Python**: System Nix Python at `/run/current-system/sw/bin/python3`, the same environment the services run on (defined in `/home/rogerc/dotfiles/nixos/python-env.nix`: `numpy`, `pyarrow`, `scikit-learn`, `scipy`). There is no `.venv` or `requirements.txt`; add packages there.
-- **Rust**: `cargo` and `rustc` are not on `PATH`. Build both extensions with `./web/ops/build-engine.sh` (`builds`, `tft`, or default `both`). It sets `PYO3_PYTHON`, enters `nix-shell -p cargo rustc` when needed, and atomically swaps `lol/lol_engine.abi3.so` and `tft/lol_tft.abi3.so`. Both `.so` files are gitignored, so a fresh checkout needs this first.
+- **Rust**: `cargo` and `rustc` are not on `PATH`. Build both extensions with `./web/ops/build-engine.sh` (`builds`, `tft`, or default `both`). It sets `PYO3_PYTHON`, enters `nix-shell -p cargo rustc` when needed, and atomically swaps `lol/lol_engine.abi3.so` and `tft/lol_tft.abi3.so`. Both `.so` files are gitignored, so a fresh checkout needs this first. `--dev` builds cargo's dev profile instead: the TFT engine compiles in about 20 s cold and seconds after an edit (release: about 6 minutes, 3.6 GB peak) and computes the same bits, so use it to iterate, and build release before warming caches or measuring anything. The script holds a host-wide lock (`$XDG_RUNTIME_DIR/lol-analysis-engine-build.lock`), so builds from several worktrees queue instead of running at once.
 - **Node**: `/run/current-system/sw/bin/node` runs the CJS UI and worker suites directly. No npm dependencies.
 - **Database**: `python3 cli.py import-json` rebuilds `lol.db` from `lol/data/`. With a sibling `../lol-quant` checkout, sync instead: `scaling sync --db-only`, `onetricks sync`, `matchups sync --db-only`.
 
@@ -44,16 +44,17 @@ python3 cli.py tft fetch-lobby-stats
   - `engine/`: Rust PyO3 extension `lol_engine`. Hand-written drivers in `src/drivers.rs`; generated drivers in `src/generated/`.
   - `data/`: `scaling/`, `matchups/`, `items/`, and `builds/` (`item-effects.json`, `kits/<slug>.json`, `champions/<patch>/`, `dossiers/`, `sources/`, `golden/`).
   - `tests/`: `test_ladder.py`, `test_matchups.py`, `test_builds.py`, `test_codegen.py`, `test_ui.cjs`.
-- `tft/`: Teamfight Tactics Set 18 combat simulator, planners, and publisher.
-  - `sim.py`: Snapshot loading (`tft/data/set18/<patch>/`), unit fight specs, 3-item cell enumeration, 2-item core comparisons, unit leaderboards, and `tft refresh` orchestration (including its exit codes and heartbeat).
+- `tft/`: Teamfight Tactics combat simulator, planners, and publisher. The dashboard serves one set, `sim.DEFAULT_SET` (19, Prismatic Tour); Set 18 stays fully supported as the engine's regression archive.
+  - `sim.py`: Snapshot loading (`tft/data/set<N>/<patch>/`), unit fight specs, 3-item cell enumeration, 2-item core comparisons, unit leaderboards, `tft fetch` (including PBE mode) and `tft refresh` orchestration (including its exit codes, heartbeat and publication checks).
   - `board.py`: Hex placement, trait breakpoints and emblems, and symmetric team encounter evaluation.
-  - `early.py`: Item-free stage-two board planner (levels 4 and 5) tested against fixed early reference boards, cached in `.cache/tft-early/`.
-  - `flex.py`: Combat-free Trait Flex catalog (`catalog(snap)`) and lobby population profiles fetched into `tft/data/set18/lobby-stats-<patch>.json`.
-  - `update.py`: Bounded HTTP retry client (`get`, `FetchError`), Riot patch-note reconciliation, and bound patch reviews (`tft/data/set18/patch-reviews/*.json`, `ReviewRequired`).
+  - `early.py`: Item-free stage-two board planner (levels 4 and 5) tested against fixed early reference boards (`tft/data/set<N>/early-opponents.json`), cached in `.cache/tft-early/`.
+  - `flex.py`: Combat-free Trait Flex catalog (`catalog(snap)`), the per-set shop and trait rules (`SET_RULES`, `trait_rules`), and lobby population profiles fetched into `tft/data/set<N>/lobby-stats-<patch>.json`.
+  - `update.py`: Bounded HTTP retry client (`get`, `FetchError`), Riot patch-note reconciliation, the set-start reconciliation against a PBE snapshot (`reconcile_launch`), PBE build-to-build change records (`data_changes`), and bound patch reviews (`tft/data/set<N>/patch-reviews/*.json`, `ReviewRequired`).
   - `site.py`: Immutable pre-compressed HTTP bundle builder (`.cache/tft-site/g-<sha256>/`).
-  - `golden.py`: Golden fixture generator and comparator (`tft/data/golden/`).
-  - `engine/`: Rust PyO3 extension `lol_tft`.
-  - `tests/`: `helpers.py`, `test_sim.py`, `test_drivers.py`, `test_items_traits.py`, `test_encounters.py`, `test_planner.py`, `test_update.py`, `test_site.py`, `test_ui.cjs`.
+  - `golden.py`: Golden fixture generator and comparator: Set 18's in `tft/data/golden/`, later sets' in `tft/data/golden/set<N>/` (`--set`).
+  - `engine/`: Rust PyO3 extension `lol_tft`. Set 18 drivers in `src/drivers/*.rs`, Set 19 drivers in `src/drivers/set19/<slice>.rs` (one slice file per group of units, shared helpers in `helpers.rs`). `driver-guide.md` is the reference for writing a driver.
+  - `data/set<N>/`: per-set hand files: `item-effects.json`, `trait-effects.json`, `kits.json` plus `kits.d/*.json` fragments (merged), `cast-timing.json`, `team-planner.json`, `shop-model.json`, `early-opponents.json`.
+  - `tests/`: Set 18 suites (`helpers.py`, `test_sim.py`, `test_drivers.py`, `test_items_traits.py`, `test_encounters.py`, `test_planner.py`, `test_update.py`, `test_site.py`), Set 19 suites (`helpers19.py`, `fixtures.py`, `test_set19_foundation.py`, `test_s19_*.py`), and `test_ui.cjs`.
 - `web/`: HTTP server, static exporter, buildless frontend, and ops scripts.
   - `db.py`: SQLite schema, `db_connect()`, `patch_key()`, and repo path constants.
   - `server.py`: `cmd_serve` and `cmd_export` with identical `/api/*` JSON shapes, `AutoWarm` for cold LoL build cells, and `TftResponses` for zero-compute TFT serving.
@@ -70,7 +71,7 @@ Declared in `/home/rogerc/dotfiles/nixos/services/lol-analysis.nix`. Commits on 
 - User timers (`systemctl --user`):
   - `lol-items-refresh.timer` (daily `07:23`): `web/ops/refresh-items.sh` snapshots item data into `lol/data/items/` and, when it changes, commits only that path in this checkout and pushes (with `pull --rebase --autostash` if GitHub moved). Expect `items:` commits to land under you; pull before pushing.
   - `lol-scaling-sync.timer` (every 6h at `:30`): `web/ops/sync-scaling.sh` runs `scaling sync --db-only` and `onetricks sync`, plus `matchups sync --db-only` when `../lol-quant/data/models/meta.json` exists. `--db-only` leaves the committed archives to deliberate hand-run syncs.
-  - `lol-tft-refresh.timer` (every 6h at `:41`): `web/ops/refresh-tft.sh` execs `cli.py tft refresh`, which exits `75` on exhausted temporary fetch failures, `2` when a patch change needs manual review, and `1` otherwise. systemd retries only `75`, 5 minutes apart, at most 3 starts per 30 minutes; `1` and `2` stay failed and visible.
+  - `lol-tft-refresh.timer` (every 6h at `:41`): `web/ops/refresh-tft.sh` execs `cli.py tft refresh`, which exits `75` on exhausted temporary fetch failures, `2` when a patch change needs manual review, and `1` otherwise. Before Riot publishes notes for a new set, it runs in PBE mode: the patch comes from MetaTFT's release string, the snapshot is marked `pbe` and `unverified`, and only structural checks gate publication (exit `2` names the unit and the file). The first notes for the set reconcile against that PBE snapshot as a set start; normal patch reconciliation follows from the next patch or dated update. systemd retries only `75`, 5 minutes apart, at most 3 starts per 30 minutes; `1` and `2` stay failed and visible.
 - Heartbeats land in `.cache/ops/<script>.json` and feed the Data tab health table via `web/server.py:local_jobs()`. The items and scaling scripts write theirs from an `EXIT` trap; `tft refresh` writes `refresh-tft.json` itself. `local_jobs()` lists any `web/ops/*.sh` whose header has `# name:` and `# schedule:` comments.
 
 ## Memory Budget
@@ -78,6 +79,7 @@ Declared in `/home/rogerc/dotfiles/nixos/services/lol-analysis.nix`. Commits on 
 The host has 32 GB of RAM, shared with the dashboard, the timers, and the `../lol-quant` crawler. Swap is zram (compressed RAM), so it buys headroom, not capacity. Each tmux pane is a systemd scope with `OOMPolicy=stop`: one OOM kill inside a pane stops everything in it, the agent session included.
 
 - **Cap heavy ad-hoc jobs in their own scope.** Anything that forks workers or reads `../lol-quant` data runs as `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 -- <command>`. Past the cap the job dies alone, the way `lol-scaling-sync.service` does, and the pane survives.
+- **Engine builds and Rust tests are heavy.** A release TFT build peaks near 3.6 GB and `cargo test` for it near 3.5 GB; a dev build near 2 GB. Run them through `build-engine.sh` (it queues behind the host-wide lock) and cap `cargo test` the same way, behind the same lock.
 - **Measure one worker before fanning out.** Take a single worker's peak RSS (`resource.getrusage`), multiply by the pool size, and keep the total under the cap. A two-worker test says nothing about twelve.
 - **Stream `../lol-quant` data.** Filter parquet a batch at a time (`ParquetFile.iter_batches`, or the chunked scans in `lol/ladder.py`): a `pyarrow.dataset` scan with a filter reads far ahead of it and holds gigabytes per process. Timeline files (`../lol-quant/data/timelines/<platform>/`, 500 games each) are about 350 MB of JSON once decompressed, so parse them one line at a time.
 - **Keep big scans out of a parent that forks.** pyarrow holds on to what it allocated, so a parent that scanned the crawl stays gigabytes large for the rest of the job. Do that scan in a process of its own.
@@ -100,6 +102,13 @@ The host has 32 GB of RAM, shared with the dashboard, the timers, and the `../lo
 - Driver codegen (`python3 -m lol.codegen.driver`) compiles candidate drivers in an isolated temp `CARGO_TARGET_DIR` and benchmarks them via `_bench --so-dir`, overriding `sys.modules["lol.lol_engine"]` before importing `lol.builds`.
 - Dossier runs (`lol.codegen.dossier`) measure what a model derives from archived sources alone. Each call is `claude -p --tools ""` from a temp directory, with the sources pasted into the prompt, so the model can't read the repo and doesn't auto-load this file. Keep the cwd outside the repo, and keep champion-specific math out of this file.
 
+### TFT sets, drivers and data
+- Each set's drivers are one registry list (`set18_drivers!` in `drivers/mod.rs`, `set19_drivers!` in `drivers/set19/mod.rs`); `DRIVERS`, `NAMES`, `SET_DRIVERS`, `DRIVER_EXTRAS` and the `with_driver!` dispatch are generated from them. A driver struct's name equals its `Driver::NAME`.
+- Ability numbers stay data: a driver reads rows and calcs from its kit (`Kit::row`, `Kit::calc`, unique-trait rows as `Unique.<Row>`, other units' kits through `Driver::EXTRAS`). A literal is allowed only where the data has no number for something the text states, with the text quoted beside it. Every unit has a kit `note` saying what is and is not modeled, shown on the dashboard.
+- Set 18 is the regression archive: its drivers, data and golden fixtures (`tft/data/golden/`) must stay bit-identical. New engine effects are additive and inert unless a Set 19 spec turns them on. Set 18 tests name their snapshot (`load_snapshot(18, ...)`), never the default.
+- Trait rows read by set: Set 19 interpolates linearly between sparse column keys, Set 18 steps (`TRAIT_HOLD_SETS`); read them with `trait_value`. Unit rows always step on the star axis.
+- Publication refuses a snapshot whose roster differs from the engine's registry, a unit without health, a spec or fight that fails, or a driver that fights exactly like the plain base driver (`check_publication`, `plain_drivers`). A stub driver therefore cannot reach the dashboard.
+
 ### TFT publication and combat-free Trait Flex
 - `TftResponses` in `web/server.py` never runs simulations, snapshot loads, or leaderboard assembly on a request. It pins `.cache/tft/.dashboard-ready` at startup and serves immutable identity/gzip files from `.cache/tft-site/g-<sha256>/` with `ETag` and `If-None-Match`. New TFT data reaches the dashboard only through `tft refresh` publishing a new bundle. (`cli.py export` is the exception: it warms and dumps TFT cells itself.)
 - `tft/flex.py` must stay free of combat-engine imports (`lol_tft`, `tft.sim.engine`, item/trait combat effects).
@@ -113,7 +122,8 @@ The host has 32 GB of RAM, shared with the dashboard, the timers, and the `../lo
 
 Run what your change touches; run all of it before committing anything that spans packages.
 
-1. After any Rust edit, rebuild: `./web/ops/build-engine.sh`
+1. After any Rust edit, rebuild: `./web/ops/build-engine.sh` (`--dev` while iterating)
 2. Rust unit tests: `nix-shell -p cargo rustc --run "cargo test --manifest-path lol/engine/Cargo.toml --no-default-features && cargo test --manifest-path tft/engine/Cargo.toml --no-default-features"`
 3. Python unit and golden suites: `python3 -m unittest`
-4. Frontend and worker suites: `node lol/tests/test_ui.cjs && node tft/tests/test_ui.cjs`
+4. TFT golden replays, both sets: `python3 -m tft.golden compare` and `python3 -m tft.golden compare --set 19`
+5. Frontend and worker suites: `node lol/tests/test_ui.cjs && node tft/tests/test_ui.cjs`

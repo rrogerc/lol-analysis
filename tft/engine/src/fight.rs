@@ -21,7 +21,8 @@
 //!
 //! The unit's body: `f.hp`, `f.max_hp()`, `f.hp_frac()`, `f.alive_unit`;
 //! `f.heal(amount, src)`, `f.shield(amount, duration, src, decays)`,
-//! `f.buff_resists`, `f.buff_durability`, `f.untargetable`, `f.gain_max_hp`,
+//! `f.buff_resists`, `f.buff_durability`, `f.untargetable`,
+//! `f.untargetable_by_attacks`, `f.gain_max_hp`,
 //! `f.armor_extra` / `f.mr_extra`, `f.add_body`. Ally effects are counted:
 //! `f.heal_ally`, `f.shield_ally`.
 //!
@@ -29,6 +30,14 @@
 //! or `f.as_extra` + `f.as_extra_until`; `f.ad_extra`, `f.ap_extra`,
 //! `f.amp_extra`. Mana: `f.mana`, `f.sheet.mana_max`, `f.lock_until`.
 //! `f.after(delay, tag)` queues `Driver::event(f, tag)`.
+//!
+//! The unit itself: `f.unit` (api name, `resource`, and `f.unit.kit(key)`
+//! for the kits the driver listed in `Driver::EXTRAS`); `f.calc_of(kit, id)`
+//! folds one of those kits' calcs at the unit's current stats. A unit whose
+//! resource is not mana has no mana bar (`spec::Resource`): a Time bar
+//! (`f.time_bar`) the engine fills by the clock and casts from; for any
+//! other, the driver counts for itself and calls `f.request_cast()` when a
+//! cast is due. `f.no_attacks` is for a unit that never attacks.
 //!
 //! The cast window (`spec::CastTiming`, from data/tft/set<N>/cast-timing.json):
 //! a cast made possible by an attack starts at that attack's unlock point,
@@ -54,7 +63,7 @@ use crate::driver::Driver;
 use crate::fx::{combined_durability, Fx};
 use crate::kit::{CalcId, DType, Kit, RowId, Runtime};
 use crate::pyf::{pymax, pymin, pysum};
-use crate::spec::{CastTiming, CastWindow, CellSpec, DummySpec, EnemyDebuffs, Kind};
+use crate::spec::{CastTiming, CastWindow, CellSpec, DummySpec, EnemyDebuffs, Kind, Resource, UnitSpec};
 
 pub const AS_CAP: f64 = 5.0;
 // Crit chance over 100% becomes crit damage at this rate. Riot's patch 12.23
@@ -109,6 +118,11 @@ pub struct Sheet {
     pub mana_start: f64,
     pub mana_per_attack: f64,
     pub omnivamp: f64,
+    // Set 19 items
+    /// Deathblade's "additional Attack Damage from all sources" and
+    /// Rabadon's Deathcap's for Ability Power (`Fx::ad_mult`, `ap_mult`).
+    pub ad_mult: f64,
+    pub ap_mult: f64,
 }
 
 impl Sheet {
@@ -140,6 +154,9 @@ impl Sheet {
             mana_start: s.initial_mana + fx.starting_mana,
             mana_per_attack: spec.kind_for(fx.form).mana_per_attack(),
             omnivamp: fx.omnivamp,
+            // Set 19 items
+            ad_mult: fx.ad_mult,
+            ap_mult: fx.ap_mult,
         }
     }
 
@@ -151,6 +168,12 @@ impl Sheet {
     /// sheet without the item keeps the plain expression, bit for bit.
     #[inline]
     pub fn ad(&self, ad_pct_extra: f64) -> f64 {
+        // Set 19 items: Deathblade's factor works like Blue Buff's, on the
+        // gain only, and the two add their extras. Without it, the lines
+        // below run exactly as before.
+        if self.ad_mult != 1.0 {
+            return self.base_ad * (1.0 + (self.ad_pct + ad_pct_extra) * (self.adap_mult + (self.ad_mult - 1.0)));
+        }
         if self.adap_mult == 1.0 {
             return self.base_ad * (1.0 + self.ad_pct + ad_pct_extra);
         }
@@ -159,6 +182,11 @@ impl Sheet {
 
     #[inline]
     pub fn ap(&self, ap_extra: f64) -> f64 {
+        // Set 19 items: Rabadon's Deathcap, as `ad` does for Deathblade.
+        if self.ap_mult != 1.0 {
+            return crate::kit::BASE_AP
+                + (self.ap_flat - crate::kit::BASE_AP + ap_extra) * (self.adap_mult + (self.ap_mult - 1.0));
+        }
         if self.adap_mult == 1.0 {
             return self.ap_flat + ap_extra;
         }
@@ -648,6 +676,11 @@ impl TeamClock {
 
 pub struct Fight<'a, D: Driver> {
     pub kit: &'a Kit,
+    /// The unit as the spec describes it: its api name, its resource, the
+    /// kits its driver declared in `Driver::EXTRAS`. (Set 19's drivers read
+    /// it; until one does, the non-test build has no reader.)
+    #[allow(dead_code)]
+    pub unit: &'a UnitSpec,
     pub unit_cast_time: Option<f64>,
     /// The equipped form's cast timeline; None keeps the flat rules.
     timing: Option<CastTiming>,
@@ -669,6 +702,24 @@ pub struct Fight<'a, D: Driver> {
     pub t: f64,
     pub mana: f64,
     pub mana_reave: f64,
+    /// A cast is due on a bar that is not mana: a Time bar ran full, or a
+    /// driver that owns its unit's resource asked (`request_cast`). It starts
+    /// where a full mana bar's would.
+    cast_due: bool,
+    /// A Time bar (`spec::Resource::Time`): what the unit has banked toward
+    /// its next cast, in the bar's own units (`kit.stats.mana` of them fill
+    /// it). The engine adds to it on every tick; a driver may read it or
+    /// write it (to hold the timer through an effect, say).
+    pub time_bar: f64,
+    /// What a Time bar gains per second, and how much fills it; both zero
+    /// for every other resource.
+    time_rate: f64,
+    time_max: f64,
+    /// The unit does not attack ("Cannot attack" in an ability's text): no
+    /// basic attacks, so no attack mana, no per-attack stacks and no
+    /// `attack` hook. Casts are untouched. A driver sets it, usually in
+    /// `init`; nothing in the data marks such a unit.
+    pub no_attacks: bool,
     pub lock_until: f64,
     pub casting_until: f64,
     pub next_attack: f64,
@@ -726,6 +777,10 @@ pub struct Fight<'a, D: Driver> {
     pub cc_time: f64,
     pub hits_taken: i64,
     pub untargetable_until: f64,
+    /// Until when the dummies' attacks cannot target the unit, while their
+    /// spells still land (`untargetable_by_attacks`). Set 19: no Set 18
+    /// driver sets it, so it stays 0 and changes nothing there.
+    pub attack_untargetable_until: f64,
     pub resist_buffs: Vec<(f64, f64, f64)>,
     pub dur_buffs: Vec<(f64, f64)>,
     pub armor_extra: f64,
@@ -734,6 +789,26 @@ pub struct Fight<'a, D: Driver> {
     fired_mana: u64,
     fired_untargetable: u64,
     fired_fae: bool,
+    // Set 19 traits
+    /// The cell's traits at their breakpoints: what `trait_level`,
+    /// `trait_column` and `trait_upgrade` read (drivers wire them at integration).
+    #[allow(dead_code)]
+    traits: &'a [crate::fx::TraitFx],
+    /// Per `fx.trait_pulses` entry: when it next grants, how many grants are left.
+    pulse_next: Vec<f64>,
+    pulse_left: Vec<f64>,
+    /// Decaying attack speed grants: (share at the start, start, duration).
+    decaying_as: Vec<(f64, f64, f64)>,
+    /// Trait executes left (Pentakill's "first few enemies").
+    executes_left: f64,
+    /// Damage instances dealt and taken, for `fx.adap_after_hits` (Collab).
+    trait_hits: f64,
+    /// Until when each slot's dummy is Captivated (`captivate`).
+    captivated_until: Vec<f64>,
+    /// Enemy-seconds of Captivation seen by the tick, and the Classical
+    /// damage amp steps already granted for them.
+    captivated_seconds: f64,
+    captivate_amp_steps: f64,
     regen_next: f64,
     pub(crate) pending_item_cleanse: bool,
     thorns_ready: Vec<f64>,
@@ -751,7 +826,7 @@ pub struct Fight<'a, D: Driver> {
 }
 
 impl<'a, D: Driver> Fight<'a, D> {
-    pub fn new(spec: &CellSpec, kit: &'a Kit, sheet: Sheet, fx: Fx, dummies: Vec<Dummy>,
+    pub fn new(spec: &'a CellSpec, kit: &'a Kit, sheet: Sheet, fx: Fx, dummies: Vec<Dummy>,
                drv: D) -> Fight<'a, D> {
         let mana = if sheet.mana_max > 0.0 { pymin(sheet.mana_start, sheet.mana_max) }
                    else { sheet.mana_start };
@@ -763,6 +838,16 @@ impl<'a, D: Driver> Fight<'a, D> {
             spec.melee_reposition_seconds
         } else { 0.0 };
         let pressure = spec.pressure_for(fx.form);
+        // A Time bar is `stats.mana` long and fills by the kit's own
+        // `ResourcePerSecond` row, one a second where the kit has no such
+        // row: the bar is seconds. (The one Time unit so far, Set 19's
+        // Smeech, reads "Every 4 seconds, cast" on a bar of 4 at 1 a second.)
+        let (time_rate, time_max) = if spec.unit.resource == Resource::Time {
+            let per_second = kit.row("ResourcePerSecond");
+            (if per_second == RowId::MISSING { 1.0 } else { kit.row_value(per_second) }, kit.stats.mana)
+        } else {
+            (0.0, 0.0)
+        };
         let thorns_ready = vec![0.0; fx.thorns.len()];
         let sunfire_next = vec![0.0; fx.sunfire_auras.len()];
         let timed_stats_next = fx.timed_stats.iter().map(|grant| grant.after).collect();
@@ -770,6 +855,7 @@ impl<'a, D: Driver> Fight<'a, D> {
         let timing = spec.timing_for(fx.form);
         let mut f = Fight {
             kit,
+            unit: &spec.unit,
             timed_stats_next,
             unit_cast_time: spec.unit.cast_time,
             timing,
@@ -786,6 +872,11 @@ impl<'a, D: Driver> Fight<'a, D> {
             t: 0.0,
             mana,
             mana_reave: 0.0,
+            cast_due: false,
+            time_bar: 0.0,
+            time_rate,
+            time_max,
+            no_attacks: false,
             lock_until: 0.0,
             casting_until: 0.0,
             next_attack: 0.0,
@@ -842,6 +933,7 @@ impl<'a, D: Driver> Fight<'a, D> {
             cc_time: 0.0,
             hits_taken: 0,
             untargetable_until: 0.0,
+            attack_untargetable_until: 0.0,
             resist_buffs: Vec::new(),
             dur_buffs: Vec::new(),
             armor_extra: 0.0,
@@ -850,6 +942,16 @@ impl<'a, D: Driver> Fight<'a, D> {
             fired_mana: 0,
             fired_untargetable: 0,
             fired_fae: false,
+            // Set 19 traits
+            traits: &spec.traits,
+            pulse_next: Vec::new(),
+            pulse_left: Vec::new(),
+            decaying_as: Vec::new(),
+            executes_left: 0.0,
+            trait_hits: 0.0,
+            captivated_until: Vec::new(),
+            captivated_seconds: 0.0,
+            captivate_amp_steps: 0.0,
             regen_next: 1.0,
             pending_item_cleanse: false,
             thorns_ready,
@@ -888,8 +990,37 @@ impl<'a, D: Driver> Fight<'a, D> {
         for (a, m, dur) in resists {
             f.resist_buffs.push((a, m, dur));
         }
+        // Set 19 traits: the clocks of the timed trait grants, and the grants
+        // due at combat start
+        f.captivated_until = vec![0.0; f.targets.len()];
+        f.executes_left = f.fx.trait_execute.map_or(0.0, |(_, count)| count);
+        f.pulse_next = f.fx.trait_pulses.iter().map(|pulse| pulse.after).collect();
+        f.pulse_left = f.fx.trait_pulses.iter()
+            .map(|pulse| if pulse.count > 0.0 { pulse.count } else { f64::INFINITY }).collect();
+        f.trait_pulses_due();
         if let Some(target) = f.target() { f.begin_reposition(None, target); }
         if !f.sunfire_next.is_empty() { f.push_event(0.0, Event::ItemStart); }
+        // Only mana fills from attacks, regeneration and damage taken. Ammo,
+        // Rage, Time and a manaless role open without a mana bar, so no
+        // source of mana does anything for them; `kit.stats.mana` keeps the
+        // data's number. A Time bar the engine runs itself (`tick`); the
+        // rest cast when their driver says so. (Set 18's four such drivers
+        // wrote this same zero first thing in `init`; here it holds for
+        // every driver.)
+        if spec.unit.resource != Resource::Mana {
+            f.sheet.mana_max = 0.0;
+        }
+        // Set 19 items: combat-start mana (Blue Buff's "Combat Start: Gain
+        // 10 Mana", Protector's Vow's) is a mana source like the rest, so a
+        // unit whose resource never has a mana bar (Ammo, Time, None) opens
+        // on what its data starts it at. Rage keeps it: Set 18's Gnar opens
+        // his bar when he transforms, with what he started on. The opening
+        // still reports the composed `sheet.mana_start`.
+        if matches!(spec.unit.resource, Resource::Ammo | Resource::Time | Resource::None)
+            && f.fx.starting_mana != 0.0 {
+            let s = &kit.stats;
+            f.mana = if s.mana > 0.0 { pymin(s.initial_mana, s.mana) } else { s.initial_mana };
+        }
         f
     }
 
@@ -966,7 +1097,7 @@ impl<'a, D: Driver> Fight<'a, D> {
         }
         // Movement can end between ordinary quarter-second ticks. A full
         // bar can cast now, without paying an extra arbitrary tick of delay.
-        if self.mana >= self.mana_cost() && self.sheet.mana_max > 0.0
+        if self.cast_ready()
             && self.t >= self.casting_until && self.t >= self.combat_stunned_until {
             self.cast();
         }
@@ -1192,6 +1323,8 @@ impl<'a, D: Driver> Fight<'a, D> {
     }
 
     fn adap_stack(&mut self) {
+        // Set 19 items: the count before this stack, to see a copy fill up.
+        let before = self.adap_stack_n;
         if !self.fx.adap_per_attack.is_empty() {
             let mut cap = self.fx.adap_per_attack[0].1;
             for &(_, mx, _) in &self.fx.adap_per_attack[1..] {
@@ -1200,10 +1333,41 @@ impl<'a, D: Driver> Fight<'a, D> {
             let cap = crate::pyf::pyint(cap);
             self.adap_stack_n = (self.adap_stack_n + 1).min(cap);
         }
+        // Set 19 items: Titan's Resolve, "At full stacks, gain X max Health",
+        // once, the stack that fills the copy. The share joins the item
+        // health percentages' additive pool (`Fx::hp_mult`): X of the health
+        // that pool multiplies, times the compound multiplier, and the unit
+        // heals by what it gains.
+        if !self.fx.hp_at_max_stacks.is_empty() && self.adap_stack_n != before {
+            let now = self.adap_stack_n as f64;
+            for i in 0..self.fx.hp_at_max_stacks.len() {
+                let (max_stacks, pct) = self.fx.hp_at_max_stacks[i];
+                if (before as f64) < max_stacks && now >= max_stacks {
+                    let amount = (self.kit.hp_star + self.fx.hp) * pct * self.fx.hp_compound_mult;
+                    self.gain_max_hp(amount);
+                }
+            }
+        }
     }
 
     pub fn omnivamp(&self) -> f64 {
-        self.sheet.omnivamp + self.hoj().2
+        let mut omnivamp = self.sheet.omnivamp + self.hoj().2;
+        // Set 19 items: Bloodthirster's omnivamp "after this effect
+        // triggers", from the moment its own shield fired.
+        for &(shield, extra) in &self.fx.omnivamp_after_shield {
+            if self.fired_shield & (1 << shield) != 0 {
+                omnivamp += extra;
+            }
+        }
+        // Set 19 traits: omnivamp that grows with missing health (Slayer)
+        if self.fx.missing_health_bonus.is_empty() {
+            return omnivamp;
+        }
+        let missing = pymax(0.0, 1.0 - self.hp_frac());
+        for &(_, omni, grow) in &self.fx.missing_health_bonus {
+            omnivamp += omni * grow * missing;
+        }
+        omnivamp
     }
 
     pub fn attack_speed(&self) -> f64 {
@@ -1214,6 +1378,18 @@ impl<'a, D: Driver> Fight<'a, D> {
         for &(_, mx, as_at_max) in &self.fx.ad_per_attack {
             if (self.ad_stack_n as f64) >= mx {
                 extra += as_at_max;
+            }
+        }
+        // Set 19 traits
+        for &(pct, start, duration) in &self.decaying_as {
+            if self.t < start + duration {
+                extra += pct * (1.0 - (self.t - start) / duration);
+            }
+        }
+        if !self.fx.missing_health_bonus.is_empty() {
+            let missing = pymax(0.0, 1.0 - self.hp_frac());
+            for &(as_pct, _, grow) in &self.fx.missing_health_bonus {
+                extra += as_pct * grow * missing;
             }
         }
         self.sheet.attack_speed(extra)
@@ -1298,7 +1474,10 @@ impl<'a, D: Driver> Fight<'a, D> {
             .chain(self.fx.durability_while_shielded.iter().copied().filter(|_| shielded))
             .chain(self.fx.durability_by_health.iter()
                    .map(|&(below, above, thr)| if frac >= thr { above } else { below }))
-            .chain(self.dur_buffs.iter().filter(|&&(_, until)| self.t < until).map(|&(p, _)| p));
+            .chain(self.dur_buffs.iter().filter(|&&(_, until)| self.t < until).map(|&(p, _)| p))
+            // Set 19 traits: durability that grows with missing health (Juggernaut)
+            .chain(self.fx.durability_by_missing_health.iter()
+                   .map(|&(full, none)| full + (none - full) * pymax(0.0, 1.0 - frac)));
         pymin(combined_durability(it), 0.99)
     }
 
@@ -1373,6 +1552,10 @@ impl<'a, D: Driver> Fight<'a, D> {
         if attack {
             amount *= self.fx.attack_damage_taken;
         }
+        // Set 19 traits: less damage from abilities (R&B)
+        if !attack && self.fx.ability_damage_taken != 1.0 {
+            amount *= self.fx.ability_damage_taken;
+        }
         amount *= 1.0 - self.durability_now();
         let post = amount;
         let (edge_floor, edge_procs) = self.pre_damage_items(post);
@@ -1420,6 +1603,10 @@ impl<'a, D: Driver> Fight<'a, D> {
                     }
                 }
             }
+        }
+        // Set 19 traits
+        if !self.fx.adap_after_hits.is_empty() && post > 0.0 {
+            self.count_trait_hit();
         }
         D::hit(self, attacker, post);
         self.health_triggers(edge_procs);
@@ -1531,6 +1718,7 @@ impl<'a, D: Driver> Fight<'a, D> {
         if self.combat_bridge.is_some() {
             self.combat_generation += 1;
             self.untargetable_until = 0.0;
+            self.attack_untargetable_until = 0.0;
         }
         if !self.bodies.is_empty() {
             self.body = Some(self.bodies.remove(0));
@@ -1549,6 +1737,11 @@ impl<'a, D: Driver> Fight<'a, D> {
 
     /// Heal the unit; returns the effective amount.
     pub fn heal(&mut self, amount: f64, src: &'static str) -> f64 {
+        // Set 19 items: Crownguard's "All healing and shielding applied to
+        // the holder is increased", before Wound.
+        let amount = if self.fx.heal_shield_amp != 0.0 {
+            amount * (1.0 + self.fx.heal_shield_amp)
+        } else { amount };
         if amount <= 0.0 || !self.alive_unit {
             return 0.0;
         }
@@ -1565,6 +1758,11 @@ impl<'a, D: Driver> Fight<'a, D> {
     /// a driver can watch it.
     pub fn shield(&mut self, amount: f64, duration: f64, src: &'static str, decays: bool)
         -> Option<usize> {
+        // Set 19 items: Crownguard, as in `heal`; a decaying shield decays
+        // from the increased amount.
+        let amount = if self.fx.heal_shield_amp != 0.0 {
+            amount * (1.0 + self.fx.heal_shield_amp)
+        } else { amount };
         if amount <= 0.0 || !self.alive_unit || duration <= 0.0 {
             return None;
         }
@@ -1692,6 +1890,15 @@ impl<'a, D: Driver> Fight<'a, D> {
         self.untargetable_until = pymax(self.untargetable_until, self.t + duration);
     }
 
+    /// The dummies' attacks cannot target the unit for `duration` (each one
+    /// in the window is denied, as under `untargetable`), while their spells
+    /// still land: "untargetable by attacks". A longer window already
+    /// running is kept. In a shared fight enemy attacks retarget away from
+    /// the unit and an attack already aimed at it is denied; spells land.
+    pub fn untargetable_by_attacks(&mut self, duration: f64) {
+        self.attack_untargetable_until = pymax(self.attack_untargetable_until, self.t + duration);
+    }
+
     /// Bonus max health, which also fills by that much.
     pub fn gain_max_hp(&mut self, amount: f64) {
         if amount > 0.0 {
@@ -1716,6 +1923,20 @@ impl<'a, D: Driver> Fight<'a, D> {
     #[inline]
     pub fn row(&self, id: RowId) -> f64 {
         self.kit.row_value(id)
+    }
+
+    /// A calculation of another kit (one of `Driver::EXTRAS`) at the unit's
+    /// current stats: a transformed form's or a summon's ability number.
+    /// `id` must have been resolved in that kit.
+    #[allow(dead_code)]
+    pub fn calc_of(&self, kit: &Kit, id: CalcId) -> f64 {
+        self.calc_of_rt(kit, id, Runtime::NONE)
+    }
+
+    #[allow(dead_code)]
+    pub fn calc_of_rt(&self, kit: &Kit, id: CalcId, runtime: Runtime<'_>) -> f64 {
+        kit.calc_value(id, self.ad(), self.ap(), self.max_hp(), self.armor_now(),
+                       self.mr_now(), self.sheet.base_ad, runtime)
     }
 
     /// Fight.deal: `amount` pre-mitigation damage of `dtype` to `target`;
@@ -1786,6 +2007,10 @@ impl<'a, D: Driver> Fight<'a, D> {
                 let (pct, dur) = (self.fx.bleed_pct, self.fx.bleed_dur);
                 self.dot(amount * pct, dur, DType::True, Some(target), "bleed", false);
             }
+        }
+        // Set 19 traits
+        if !mode.raw {
+            self.trait_damage_dealt(target, amount, pre, dtype, mode);
         }
         amount
     }
@@ -1897,6 +2122,13 @@ impl<'a, D: Driver> Fight<'a, D> {
             if self.fx.mana_on_takedown != 0.0 {
                 self.gain_mana(self.fx.mana_on_takedown);
             }
+            // Set 19 traits: a Captivated enemy throws roses on death (Classical)
+            if let Some((_, _, _, heal)) = self.fx.captivate {
+                if heal > 0.0 && self.captivated(target) {
+                    let amount = heal * self.max_hp();
+                    self.heal(amount, "roses");
+                }
+            }
             self.record("kill", 0.0, Some(target), src);
             D::kill(self, target);
         }
@@ -1908,6 +2140,8 @@ impl<'a, D: Driver> Fight<'a, D> {
             self.wake_sleep(wake);
         }
         self.try_trait_execute(target, amount, src);
+        // Set 19 traits
+        self.trait_execute_check(target);
     }
 
     /// Sunder, shred and burns that attacks and ability damage apply.
@@ -2076,7 +2310,7 @@ impl<'a, D: Driver> Fight<'a, D> {
         ap_after.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());   // stable, like Python's
         self.next_attack = 0.0;
         while self.t < self.duration && self.kill_time.is_none() && self.holding() {
-            let t_attack = if self.alive_unit { self.attack_ready_at() }
+            let t_attack = if self.alive_unit && !self.no_attacks { self.attack_ready_at() }
                            else { FAR };
             let t_in = if self.pressure { self.next_incoming() } else { FAR };
             let t_fx = if !self.pending.is_empty() { self.pending[0].0 } else { FAR };
@@ -2139,7 +2373,7 @@ impl<'a, D: Driver> Fight<'a, D> {
                 // The bar can have been reaved since the attack landed; a
                 // lost target or a walk is `cast`'s own check. The tick or
                 // the arrival starts the cast then.
-                if self.mana >= self.mana_cost() && self.sheet.mana_max > 0.0 && self.alive_unit {
+                if self.cast_ready() && self.alive_unit {
                     self.cast();
                 }
             }
@@ -2178,8 +2412,10 @@ impl<'a, D: Driver> Fight<'a, D> {
                     d.next_attacks[i] += 1.0 / d.as_;
                     d.attacks += 1;
                     let amount = d.ad * d.crit_ev;
+                    // Set 19 traits: a Captivated enemy deals less (Classical)
+                    let amount = self.captivated_damage(di, amount);
                     let stunned = t < control_until;
-                    if stunned || t < self.untargetable_until {
+                    if stunned || t < self.untargetable_until || t < self.attack_untargetable_until {
                         self.denied += amount;
                     } else {
                         self.take(amount, DType::Physical, Some(di), true);
@@ -2242,6 +2478,8 @@ impl<'a, D: Driver> Fight<'a, D> {
             let dmg = self.fx.ionic_spark * mana_cost;
             self.deal(dmg, DType::Magic, Some(di), "ionic spark", Deal::PLAIN);
         }
+        // Set 19 traits: a Captivated enemy deals less (Classical)
+        let ability = self.captivated_damage(di, ability);
         if phys_share > 0.0 {
             self.take(ability * phys_share, DType::Physical, Some(di), false);
         }
@@ -2280,6 +2518,13 @@ impl<'a, D: Driver> Fight<'a, D> {
                     } else { FAR };
                 }
             }
+        }
+        // Set 19 traits
+        if !self.pulse_next.is_empty() {
+            self.trait_pulses_due();
+        }
+        if self.fx.captivate.is_some() {
+            self.captivate_tick(now);
         }
         // burns: % max hp per second as true damage, applied per tick
         for di in 0..self.targets.len() {
@@ -2393,11 +2638,47 @@ impl<'a, D: Driver> Fight<'a, D> {
                 }
             }
         }
+        // A Time bar fills with the fight's clock and nothing else: through
+        // the cast window and any mana lock (the text gives a period, "every
+        // N seconds", not a recharge), and no mana item speeds it. A full
+        // bar is a cast due, and what ran over starts the next round.
+        if self.time_max > 0.0 && self.alive_unit {
+            self.time_bar += self.time_rate * TICK_S;
+            if self.time_bar >= self.time_max - 1e-9 {
+                self.time_bar = pymax(0.0, self.time_bar - self.time_max);
+                self.cast_due = true;
+            }
+        }
         if self.combat_bridge.is_none() || self.alive_unit { D::tick(self); }
-        if self.alive_unit && self.mana >= self.mana_cost() && self.sheet.mana_max > 0.0
+        if self.alive_unit && self.cast_ready()
             && self.t >= self.casting_until && self.t >= self.combat_stunned_until && self.kill_time.is_none() {
             self.cast();
         }
+    }
+
+    /// Whether a cast is due: a full mana bar, a full Time bar, or a
+    /// driver's own resource (`request_cast`).
+    #[inline]
+    fn cast_ready(&self) -> bool {
+        (self.mana >= self.mana_cost() && self.sheet.mana_max > 0.0) || self.cast_due
+    }
+
+    /// Ask for a cast on behalf of a resource the driver runs itself (ammo
+    /// spent, a timed bar full). The cast starts exactly where a full mana
+    /// bar's would: at the unlock point of the attack in progress when this
+    /// is called from `attack`, otherwise at the next tick or arrival that
+    /// finds the unit free. It then goes through `cast` like any other, with
+    /// its window, `cast_started` and the `cast` hook. Asking again before it
+    /// starts changes nothing.
+    #[allow(dead_code)]
+    pub fn request_cast(&mut self) {
+        self.cast_due = true;
+    }
+
+    /// Whether a requested cast has yet to start.
+    #[allow(dead_code)]
+    pub fn cast_requested(&self) -> bool {
+        self.cast_due
     }
 
     /// Mana from any source: none during the lock, scaled by Adaptive Helm.
@@ -2539,7 +2820,7 @@ impl<'a, D: Driver> Fight<'a, D> {
     }
 
     fn attack(&mut self) {
-        if self.t < self.movement_until { return; }
+        if self.t < self.movement_until || self.no_attacks { return; }
         let tgt = match self.target() {
             Some(i) => i,
             None => return,
@@ -2554,7 +2835,7 @@ impl<'a, D: Driver> Fight<'a, D> {
         let mana = self.sheet.mana_per_attack + self.fx.mana_per_attack;
         self.gain_mana(mana);
         D::attack(self, tgt);
-        if self.mana >= self.mana_cost() && self.sheet.mana_max > 0.0 && self.alive_unit {
+        if self.cast_ready() && self.alive_unit {
             self.cast_after_attack();
         }
         // the next attack a period later, at the attack speed the unit has
@@ -2590,6 +2871,7 @@ impl<'a, D: Driver> Fight<'a, D> {
             return;
         }
         self.casts += 1;
+        self.cast_due = false;
         self.cast_times.push(self.t);
         self.record("cast", self.mana, None, "");
         let mana_cost = self.mana_cost();
@@ -2637,6 +2919,11 @@ impl<'a, D: Driver> Fight<'a, D> {
         if self.fx.ap_per_cast != 0.0 {
             self.ap_stack += self.fx.ap_per_cast;
         }
+        // Set 19 traits: more health after the first cast (Frontman)
+        if self.casts == 1 && self.fx.hp_after_first_cast != 0.0 {
+            let base = (self.kit.hp_star + self.fx.hp) * self.fx.hp_compound_mult;
+            self.gain_max_hp(self.fx.hp_after_first_cast * base);
+        }
         if lands > 0.0 && !D::LANDS_AT_START {
             self.push_event(lands, Event::Cast);
         } else {
@@ -2657,7 +2944,9 @@ impl<'a, D: Driver> Fight<'a, D> {
         crate::symmetric::CombatState { hp, max_hp, champion_max_hp: self.max_hp(),
             generation: self.combat_generation,
             alive: self.alive_unit, holding: self.holding(), armor, mr,
-            untargetable_until: self.untargetable_until, stunned_until: self.combat_stunned_until,
+            untargetable_until: self.untargetable_until,
+            stunned_until: self.combat_stunned_until,
+            attack_untargetable_until: self.attack_untargetable_until,
             mana_max: self.mana_cost(), tank: self.sheet.kind == Kind::Tank,
             sunder_aura: self.fx.sunder_aura, shred_aura: self.fx.shred_aura,
             ionic_spark: self.fx.ionic_spark, cc_immune: self.combat_cc_immune() }
@@ -2734,6 +3023,16 @@ impl<'a, D: Driver> Fight<'a, D> {
         if !hit.execution && same_entity {
             self.try_trait_execute(target, damage.amount, hit.src);
         }
+        // Set 19 traits
+        if !hit.mode.raw && self.targets[target].alive {
+            for k in 0..self.fx.bonus_damage.len() {
+                let (pct, dtype, line) = self.fx.bonus_damage[k];
+                self.deal(damage.amount * pct, dtype, Some(target), line, Deal::RAW);
+            }
+        }
+        if !hit.execution && same_entity {
+            self.trait_execute_check(target);
+        }
     }
 
     pub(crate) fn allied_spellweaver_cast(&mut self) {
@@ -2749,7 +3048,8 @@ impl<'a, D: Driver> Fight<'a, D> {
             target.alive && !target.dots.is_empty());
         if !self.holding() && !pending_dot { return FAR; }
         let available = self.combat_bridge.is_none() || self.target().is_some();
-        let attack = if self.alive_unit && available { self.attack_ready_at() } else { FAR };
+        let attack = if self.alive_unit && available && !self.no_attacks { self.attack_ready_at() }
+                     else { FAR };
         let effect = self.pending.first().map(|event| pymax(event.0, self.combat_stunned_until)).unwrap_or(FAR);
         let next = pymin(pymin(attack, effect), clock.next_tick);
         // Target availability or an Edge cleanse can release an overdue
@@ -2760,7 +3060,8 @@ impl<'a, D: Driver> Fight<'a, D> {
 
     pub(crate) fn team_advance(&mut self, clock: &mut TeamClock, time: f64) {
         self.t = time;
-        let attack_due = self.alive_unit && self.attack_ready_at() <= time + 1e-9;
+        let attack_due = self.alive_unit && !self.no_attacks
+            && self.attack_ready_at() <= time + 1e-9;
         while !self.pending.is_empty() && self.pending[0].0 <= time + 1e-9 && time + 1e-9 >= self.combat_stunned_until {
             let (_, _, event) = self.pending.remove(0);
             if !self.alive_unit { continue; }
@@ -2831,6 +3132,205 @@ impl<'a, D: Driver> Fight<'a, D> {
                 max_hp: self.max_hp(),
             },
             trace: self.trace.clone(),
+        }
+    }
+}
+
+// Set 19 traits
+#[cfg(test)]
+#[path = "fight_traits_tests.rs"]
+mod fight_traits_tests;
+
+impl<'a, D: Driver> Fight<'a, D> {
+    /// The breakpoint (a unit or star count) a trait is simulated at in this
+    /// cell, or None when the cell does not have it active. `api` is the
+    /// trait's api name (`DA_EDM19`). Set 18's specs carry no breakpoint and
+    /// read Some(0.0). A scan of a few entries: read it once, in `init`.
+    #[allow(dead_code)]
+    pub fn trait_level(&self, api: &str) -> Option<f64> {
+        self.traits.iter().find(|t| t.api == api).map(|t| t.level)
+    }
+
+    /// The trait's curve column at this cell's breakpoint (1 is its first
+    /// level), or None when the trait is not active.
+    #[allow(dead_code)]
+    pub fn trait_column(&self, api: &str) -> Option<usize> {
+        self.traits.iter().find(|t| t.api == api).map(|t| crate::pyf::pyint(t.column).max(0) as usize)
+    }
+
+    /// Whether the unit's own "<Trait> Upgrade" ability line applies: the
+    /// trait is active and its trait-effects.json entry's `abilityUpgrade`
+    /// row is above zero at this breakpoint (EDM at 2; Heartsteel from its
+    /// first Bias on, the fighting unit taken as the chosen Bias).
+    #[allow(dead_code)]
+    pub fn trait_upgrade(&self, api: &str) -> bool {
+        self.traits.iter().any(|t| t.api == api && t.ability_upgrade)
+    }
+
+    /// Captivate dummies for `seconds` (Classical champions' abilities). A
+    /// longer Captivation already running is kept. It does nothing by itself;
+    /// an active Classical trait reads it (the Captivated deal less damage,
+    /// Classical gains damage amp per Captivated second, roses on death).
+    #[allow(dead_code)]
+    pub fn captivate(&mut self, targets: &Sel, seconds: f64) {
+        if seconds <= 0.0 {
+            return;
+        }
+        for i in targets.iter() {
+            if self.targets[i].alive && i < self.captivated_until.len() {
+                self.captivated_until[i] = pymax(self.captivated_until[i], self.t + seconds);
+                self.record("captivate", seconds, Some(i), "captivate");
+            }
+        }
+    }
+
+    /// Whether slot `i`'s dummy is Captivated now.
+    pub fn captivated(&self, i: usize) -> bool {
+        self.captivated_until.get(i).is_some_and(|&until| self.t < until)
+    }
+
+    /// How many standing dummies are Captivated now.
+    #[allow(dead_code)]
+    pub fn captivated_count(&self) -> usize {
+        (0..self.targets.len()).filter(|&i| self.targets[i].alive && self.captivated(i)).count()
+    }
+
+    fn captivated_damage(&self, di: usize, amount: f64) -> f64 {
+        match self.fx.captivate {
+            Some((cut, _, _, _)) if cut > 0.0 && self.captivated(di) => amount * (1.0 - cut),
+            _ => amount,
+        }
+    }
+
+    /// Classical's damage amp: each tick (the trait checks every 0.25 s)
+    /// counts the seconds every standing Captivated enemy spends Captivated,
+    /// and each full period of them adds the amp once.
+    fn captivate_tick(&mut self, now: f64) {
+        let Some((_, amp, period, _)) = self.fx.captivate else { return; };
+        let captivated = (0..self.targets.len())
+            .filter(|&i| self.targets[i].alive && now < self.captivated_until.get(i).copied().unwrap_or(0.0))
+            .count();
+        if captivated == 0 || amp <= 0.0 {
+            return;
+        }
+        self.captivated_seconds += TICK_S * captivated as f64;
+        let steps = ((self.captivated_seconds + 1e-9) / period).floor();
+        if steps > self.captivate_amp_steps {
+            self.fx.amp += (steps - self.captivate_amp_steps) * amp;
+            self.captivate_amp_steps = steps;
+            self.record("trait amp", amp, None, "captivate");
+        }
+    }
+
+    /// Every timed trait grant that is due now (tft.trait_pulse).
+    fn trait_pulses_due(&mut self) {
+        if !self.alive_unit {
+            return;
+        }
+        for i in 0..self.pulse_next.len() {
+            while self.pulse_left[i] > 0.0 && self.t >= self.pulse_next[i] - 1e-9 {
+                let pulse = self.fx.trait_pulses[i];
+                self.pulse_left[i] -= 1.0;
+                self.pulse_next[i] = if pulse.interval > 0.0 { self.pulse_next[i] + pulse.interval } else { FAR };
+                self.trait_pulse(pulse);
+            }
+        }
+    }
+
+    fn trait_pulse(&mut self, p: crate::fx::TraitPulse) {
+        self.sheet.ad_pct += p.ad_pct;
+        self.sheet.ap_flat += p.ap;
+        self.sheet.as_pct += p.as_pct;
+        self.sheet.armor += p.armor;
+        self.sheet.mr += p.mr;
+        self.fx.amp += p.amp;
+        if p.hp > 0.0 {
+            // like the timed stats: flat health joins the health multipliers
+            self.gain_max_hp(p.hp * self.fx.hp_mult * self.fx.hp_compound_mult);
+        }
+        if p.mana > 0.0 && self.unit.resource == Resource::Mana {
+            self.gain_mana(p.mana);
+        }
+        if p.heal_pct > 0.0 {
+            let amount = p.heal_pct * self.max_hp();
+            self.heal(amount, "trait healing");
+        }
+        let shield = p.shield_pct * self.max_hp() + p.shield_flat;
+        if shield > 0.0 {
+            self.shield(shield, p.shield_duration, "trait shield", false);
+        }
+        if p.decaying_as.0 > 0.0 && p.decaying_as.1 > 0.0 {
+            self.decaying_as.push((p.decaying_as.0, self.t, p.decaying_as.1));
+        }
+        if p.stun_all > 0.0 {
+            let all = self.alive();
+            self.stun(&all, p.stun_all);
+        }
+        if p.max_hp_dot.0 > 0.0 {
+            for i in self.alive().iter() {
+                let total = p.max_hp_dot.0 * self.targets[i].max_hp;
+                self.dot(total, p.max_hp_dot.1, DType::Magic, Some(i), "trait damage", false);
+            }
+        }
+        if p.mana_cost > 0.0 && self.unit.resource == Resource::Mana && self.sheet.mana_max > 0.0 {
+            self.sheet.mana_max = pymax(0.0, self.sheet.mana_max - p.mana_cost * self.kit.stats.mana);
+        }
+        self.record("trait pulse", 0.0, None, "trait pulse");
+    }
+
+    /// Pentakill: the first few enemies below the threshold are executed.
+    fn trait_execute_check(&mut self, target: usize) {
+        let Some((threshold, _)) = self.fx.trait_execute else { return; };
+        let victim = &self.targets[target];
+        if self.executes_left >= 1.0 && victim.alive && !victim.immortal
+            && victim.hp < threshold * victim.max_hp {
+            self.executes_left -= 1.0;
+            self.execute(target, "trait execute");
+        }
+    }
+
+    /// What a non-raw hit the unit deals sets off: bonus damage as a share
+    /// of it (True Damage, the Infernal Idol's bolts), and for an attack or
+    /// an ability hit, Trickshot's ricochets (each a share of the bounce
+    /// before it, pre-mitigation, to the next standing enemy in slot order)
+    /// and Collab's count of hits.
+    fn trait_damage_dealt(&mut self, target: usize, amount: f64, pre: f64, dtype: DType, mode: Deal) {
+        for k in 0..self.fx.bonus_damage.len() {
+            let (pct, kind, line) = self.fx.bonus_damage[k];
+            self.deal(amount * pct, kind, Some(target), line, Deal::RAW);
+        }
+        if mode.proc_hits == 0 || !matches!(mode.source, DamageSource::Unit)
+            || !(mode.applies_on_attack || mode.applies_on_spell) {
+            return;
+        }
+        if let Some((count, pct)) = self.fx.ricochet {
+            let mut struck = vec![target];
+            let mut bounce = pre;
+            for _ in 0..crate::pyf::pyint(count + 1e-9).max(0) {
+                let next = self.alive().iter().find(|i| !struck.contains(i));
+                let Some(next) = next else { break; };
+                bounce *= pct;
+                struck.push(next);
+                self.deal(bounce, dtype, Some(next), "ricochet",
+                          Deal { ability: mode.ability, crit: false, raw: false, source: DamageSource::Unit,
+                                 applies_on_attack: false, applies_on_spell: false, proc_hits: 0 });
+            }
+        }
+        if !self.fx.adap_after_hits.is_empty() {
+            self.count_trait_hit();
+        }
+    }
+
+    /// Collab: inspired after dealing or taking damage a number of times.
+    fn count_trait_hit(&mut self) {
+        self.trait_hits += 1.0;
+        for k in 0..self.fx.adap_after_hits.len() {
+            let (hits, pct) = self.fx.adap_after_hits[k];
+            if self.trait_hits == pymax(1.0, hits.ceil()) {
+                self.sheet.ad_pct += pct;
+                self.sheet.ap_flat += pct * 100.0;
+                self.record("trait stats", pct, None, "inspired");
+            }
         }
     }
 }

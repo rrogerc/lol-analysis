@@ -14,6 +14,7 @@ import http.client
 from http import HTTPStatus
 import json
 import math
+import os
 from pathlib import Path
 import queue
 import re
@@ -21,6 +22,7 @@ import socket
 import ssl
 import threading
 import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -365,6 +367,10 @@ def _values(snap, target):
     curve = entity.get("curve", {}).get(target["row"])
     if not curve:
         _fail(f"missing curve row {target}")
+    if target["kind"] == "trait":
+        # A trait column reads the way its table does: Set 19 interpolates
+        # between sparse column keys, Set 18 holds (tft.trait_value).
+        return [tft.trait_value(entity, curve, p) for p in _positions(target)]
     return [tft.curve_at(curve, p) for p in _positions(target)]
 
 
@@ -435,8 +441,15 @@ def _better_sibling_rows(mapping, previous, lookups):
     positions, before, expected = _positions(target), mapping['observedBefore'], mapping['expected']
     rows = _entity(previous, target).get('curve', {})
 
+    entity = _entity(previous, target)
+
     def at(curve):
-        values = [tft.curve_at(curve, p) for p in positions] if curve else []
+        if not curve:
+            values = []
+        elif target["kind"] == "trait":
+            values = [tft.trait_value(entity, curve, p) for p in positions]
+        else:
+            values = [tft.curve_at(curve, p) for p in positions]
         if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
             return values
         return None
@@ -501,7 +514,10 @@ def _validate_sources(candidate, previous, notes, prior_notes):
     if candidate.raw.get("_metadata", {}).get("set") != f"TFTSet{candidate.set_no}":
         _fail("lookup metadata names the wrong TFT set")
     audit = previous.audit or {}
-    if not audit.get("checks") or audit.get("patch") != previous.patch:
+    # A set-start audit can hold no checks: a launch article may have no arrow
+    # line that names a modeled field (reconcile_launch).
+    if (not isinstance(audit.get("checks"), list) or (not audit["checks"] and not audit.get("setStart"))
+            or audit.get("patch") != previous.patch):
         _fail("previous snapshot has no usable bound audit")
     for name, data in (("lookupHash", previous.raw), ("binsHash", previous.bins), ("patchNotesHash", prior_notes)):
         if audit.get(name) != tft.json_hash(data):
@@ -1449,16 +1465,19 @@ def _cross_check(final, previous, bound_review):
             "explained": explained, "inherited": inherited}
 
 
-def _reconcile(candidate, previous, notes, review_document=None):
+def _reconcile(candidate, previous, notes, review_document=None, *, launch=False, prior_notes=None):
     """Return publishable overrides/audit, or raise :class:`ReviewRequired`.
 
     The candidate is staged. Its copied audit/overrides are never treated as
     approval for new content. Hashes are rebound only after both note and raw
     definition comparisons succeed. Input objects and files remain unchanged.
+    `launch` is the set-start policy (reconcile_launch); `prior_notes` replaces
+    the previous snapshot's own notes file as what is already reviewed.
     """
     from tft import sim as tft
-    prior_notes = _read_notes(previous)
-    _validate_sources(candidate, previous, notes, prior_notes)
+    if prior_notes is None:
+        prior_notes = _read_notes(previous)
+    (_validate_launch_sources if launch else _validate_sources)(candidate, previous, notes, prior_notes)
     bound_review = _BoundReview(candidate, previous, notes, review_document)
     overrides = deepcopy(previous.overrides)
     audit = deepcopy(previous.audit)
@@ -1466,7 +1485,9 @@ def _reconcile(candidate, previous, notes, review_document=None):
     working = _normalized(candidate, overrides)
     item_fx = tft.load_item_effects(previous.set_no)
     previous_pool, candidate_pool = set(tft.pool_items(previous, item_fx)), set(tft.pool_items(working, item_fx))
-    if previous_pool != candidate_pool:
+    # At a set start the lookup is the baseline: a pool change is recorded
+    # (data_changes) and every pool item's spec is built before publication.
+    if previous_pool != candidate_pool and not launch:
         _fail("the craftable build-item pool changed")
     excluded = (set(previous.items) | set(working.items)) - previous_pool
     excluded_names = {_norm(item['name']) for api, item in {**previous.items, **working.items}.items() if api in excluded}
@@ -1707,10 +1728,27 @@ def _reconcile(candidate, previous, notes, review_document=None):
             relevant = [c for c in notes['changes'] if _change_key(c) in extracted]
             if relevant and all(_change_key(c) in handled or _change_key(c) in old_changes for c in relevant):
                 continue
+        elif launch and not entry.get("update"):
+            # The launch article describes the set the drivers were written from;
+            # its plain bullets are not changes to a reviewed baseline. Arrow lines
+            # above, and every bullet of a dated update, still need their review.
+            ignored.append({"note": deepcopy(entry), "reason": LAUNCH_BULLET_REASON})
+            continue
         _fail(f"new unreviewed mechanics bullet [{entry.get('section', '')}]: {text[:180]}")
 
-    review = _DefinitionReview(previous, candidate, working, allowed, excluded, bound_review.definitions)
-    definition_changes = review.run()
+    if launch:
+        if bound_review.definitions:
+            _fail("definitionDispositions do not apply at a set start: the lookup is the set's baseline")
+        # The previous lookup was never reviewed against notes (PBE), so its
+        # differences from the candidate are recorded, not gated. A hand
+        # correction the lookup moved under still needs a person.
+        _launch_pins(overrides, previous, candidate, checks)
+        review = SimpleNamespace(excluded_changed=set())
+        definition_changes = []
+        lookup_record = data_changes(previous, candidate, overrides)
+    else:
+        review = _DefinitionReview(previous, candidate, working, allowed, excluded, bound_review.definitions)
+        definition_changes = review.run()
     # Changed excluded definitions cannot keep a claim of numeric currency.
     if review.excluded_changed:
         retired = [c for c in checks if c['target']['kind'] == 'item' and c['target']['api'] in review.excluded_changed]
@@ -1738,6 +1776,9 @@ def _reconcile(candidate, previous, notes, review_document=None):
               "rationale": "No unreviewed modeled definition, timing, or mechanics change was accepted."}
     if accepted_lookup:
         record["lookupChanges"] = accepted_lookup
+    if launch:
+        record.update({"policy": "set-start", "rationale": LAUNCH_POLICY, "unreviewedLookupChanges": lookup_record})
+        _launch_unresolved(audit, overrides, checks)
     if bound_review.document is not None:
         record['reviewManifestHash'] = tft.json_hash(bound_review.document)
         audit.setdefault('reviews', []).append(bound_review.document)
@@ -1759,5 +1800,356 @@ def reconcile(candidate: 'tft.Snapshot', previous: 'tft.Snapshot', notes: dict,
         return _reconcile(candidate, previous, notes, review)
     except ReviewRequired:
         raise
+    except (KeyError, TypeError, IndexError, ValueError, AttributeError) as exc:
+        _fail(f'malformed or unsupported staged TFT evidence: {exc}')
+
+
+# ---------------------------------------------------------------------------
+# A set before and at its launch: PBE data, then the first notes
+# ---------------------------------------------------------------------------
+
+LAUNCH_POLICY = ("set start: the set's first Riot notes are checked against its lookup. Every arrow line has to "
+                 "agree with the lookup or become a correction, as in any patch; a value no note mentions comes from "
+                 "the lookup as it did on PBE and is listed in unreviewedLookupChanges; the launch article's plain "
+                 "bullets describe the set the drivers were written from and are recorded, not reviewed. A dated "
+                 "update's bullets and every later patch get the full review.")
+LAUNCH_BULLET_REASON = "set launch article: describes the set the drivers model, not a change to a reviewed baseline"
+_TEXT_LIMIT = 300
+
+
+def _comparable(a, b):
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_comparable(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_comparable(a[k], b[k]) for k in a)
+    return _equal(a, b)
+
+
+def _text_window(old, new):
+    """Both texts around their first difference, shortened."""
+    if old is None or new is None:
+        return {"old": None if old is None else str(old)[:_TEXT_LIMIT], "new": None if new is None else str(new)[:_TEXT_LIMIT]}
+    old, new = str(old), str(new)
+    same = next((i for i, (x, y) in enumerate(zip(old, new)) if x != y), min(len(old), len(new)))
+    start = max(0, same - 60)
+    cut = lambda text: ("…" if start else "") + text[start:start + _TEXT_LIMIT] + ("…" if len(text) > start + _TEXT_LIMIT else "")
+    return {"old": cut(old), "new": cut(new)}
+
+
+def _fields(entity, kind):
+    """{field: (value, how)} of one entity, as the change record compares it:
+    "value" fields report both sides, "text" fields both sides shortened,
+    "formula" fields only that they changed."""
+    from tft import sim as tft
+    out = {}
+
+    def curve_rows(prefix, curve):
+        for row, values in (curve or {}).items():
+            if kind == "unit":
+                value = [tft.curve_at(values, s) for s in range(1, 5)] if values else []
+            else:
+                value = [list(pair) for pair in values or []]
+            out[f"{prefix}curve.{row}"] = (value, "value")
+
+    def block(prefix, data):
+        for key, value in (data.get("stats") or {}).items():
+            out[f"{prefix}stats.{key}"] = (value, "value")
+        curve_rows(prefix, data.get("curve"))
+        for name, calc in (data.get("calcs") or {}).items():
+            out[f"{prefix}calc.{name}"] = (calc, "formula")
+
+    if kind == "unit":
+        block("", entity)
+        out["ability"] = ((entity.get("ability") or {}).get("desc"), "text")
+        for key in ("cost", "role", "traitApis"):
+            out[key] = (entity.get(key), "value")
+        for key, variant in sorted((entity.get("variants") or {}).items()):
+            block(f"variant.{key}.", variant)
+            out[f"variant.{key}.text"] = (variant.get("desc"), "text")
+    elif kind == "trait":
+        curve_rows("", entity.get("curve"))
+        out["text"] = (entity.get("desc"), "text")
+        for key in ("levels", "styles", "units"):
+            out[key] = (entity.get(key), "value")
+    else:
+        curve_rows("", entity.get("curve"))
+        out["text"] = (entity.get("desc"), "text")
+        for key in ("statLine", "composition", "unique"):
+            out[key] = (entity.get(key), "value" if key != "statLine" else "text")
+    return out
+
+
+def _pinned_fields(overrides, group, api):
+    correction = (overrides.get(group) or {}).get(api) or {}
+    pinned = {f"stats.{k}" for k in correction.get("stats") or {}} | {f"curve.{r}" for r in correction.get("curve") or {}}
+    for key, variant in (correction.get("variants") or {}).items():
+        pinned |= {f"variant.{key}.stats.{k}" for k in variant.get("stats") or {}}
+        pinned |= {f"variant.{key}.curve.{r}" for r in variant.get("curve") or {}}
+    return pinned
+
+
+def data_changes(previous, candidate, overrides=None):
+    """What the candidate's lookup changed against the previous snapshot's, by
+    unit, trait and item: the record a PBE build (and a set start) keeps instead
+    of a review. Both sides are compared without overrides, so a change under a
+    hand correction shows, flagged `pinned`. Units are every unit of the file
+    (shop units and the summons and forms drivers read); items are the build pool
+    and the items item-effects.json models. Returns None when there is no previous
+    snapshot, else {"from", "to", "units", "traits", "items", "count"}."""
+    from tft import sim as tft
+    if previous is None:
+        return None
+    overrides = candidate.overrides if overrides is None else overrides
+    old, new = _normalized(previous, {}), _normalized(candidate, {})
+    item_fx = tft.load_item_effects(candidate.set_no)
+    modeled_items = set((item_fx.get("items") or {})) | set(tft.pool_items(old, item_fx)) | set(tft.pool_items(new, item_fx))
+
+    def stamp(snap):
+        meta = getattr(snap, "meta", None) or {}
+        lookup = meta.get("metatft") or snap.raw.get("_metadata") or {}
+        return {"patch": snap.patch, "release": lookup.get("release"), "generated": lookup.get("generated"),
+                "lookupHash": tft.json_hash(snap.raw)}
+
+    record = {"from": stamp(previous), "to": stamp(candidate), "count": 0}
+    shop = {u["apiName"] for u in tft.real_units(new.raw)} | {u["apiName"] for u in tft.real_units(old.raw)}
+    for kind, group, before, after in (
+            ("unit", "units", {**old.units, **old.extras}, {**new.units, **new.extras}),
+            ("trait", "traits", old.traits, new.traits),
+            ("item", "items", {a: i for a, i in old.items.items() if a in modeled_items},
+             {a: i for a, i in new.items.items() if a in modeled_items})):
+        name = lambda api: (after.get(api) or before.get(api) or {}).get("name") or api
+        entry = {"added": [{"api": a, "name": name(a)} for a in sorted(set(after) - set(before))],
+                 "removed": [{"api": a, "name": name(a)} for a in sorted(set(before) - set(after))],
+                 "changed": []}
+        for api in sorted(set(before) & set(after)):
+            a, b = _fields(before[api], kind), _fields(after[api], kind)
+            pinned = _pinned_fields(overrides, group, api)
+            changes = []
+            for field in sorted(set(a) | set(b)):
+                (va, how), (vb, how_b) = a.get(field, (None, None)), b.get(field, (None, None))
+                how = how or how_b
+                if _comparable(va, vb):
+                    continue
+                if how == "formula":
+                    change = {"field": field, "changed": True}
+                elif how == "text":
+                    change = {"field": field, **_text_window(va, vb)}
+                else:
+                    change = {"field": field, "old": va, "new": vb}
+                if field in pinned:
+                    change["pinned"] = True
+                changes.append(change)
+            if changes:
+                item = {"api": api, "name": name(api), "changes": changes}
+                if kind == "unit":
+                    item["shop"] = api in shop
+                entry["changed"].append(item)
+        for item in entry["added"] + entry["removed"]:
+            if kind == "unit":
+                item["shop"] = item["api"] in shop
+        record[group] = entry
+        record["count"] += len(entry["added"]) + len(entry["removed"]) + sum(len(c["changes"]) for c in entry["changed"])
+    return record
+
+
+def _validate_launch_sources(candidate, previous, notes, prior_notes):
+    """`_validate_sources` for a set start: the baseline's audit is the synthetic
+    set-start one (or the set-start audit itself), notes need bullets but may
+    have no arrow line, and only bins with data are compared."""
+    from tft import sim as tft
+    if candidate.set_no != previous.set_no:
+        _fail("a set start compares snapshots of one set")
+    if tft.tft_patch_key(candidate.patch) < tft.tft_patch_key(previous.patch):
+        _fail(f"refusing patch rollback from {previous.patch} to {candidate.patch}")
+    if notes.get("patch") != candidate.patch:
+        _fail(f"patch-note revision {notes.get('patch')!r} does not match {candidate.patch}")
+    base = re.sub(r"[a-z]$", "", candidate.patch)
+    expected_url = tft.PATCH_NOTES_URL.format(slug=base.replace(".", "-"))
+    if notes.get("basePatch") != base or (notes.get("url") or "").rstrip("/") != expected_url.rstrip("/"):
+        _fail("patch notes are not bound to the expected official Riot patch URL")
+    if not isinstance(notes.get("changes"), list) or not isinstance(notes.get("notes"), list) or not notes["notes"]:
+        _fail("patch notes lack the article's bullets")
+    if candidate.raw.get("_metadata", {}).get("set") != f"TFTSet{candidate.set_no}":
+        _fail("lookup metadata names the wrong TFT set")
+    audit = previous.audit or {}
+    if not audit.get("setStart") or not isinstance(audit.get("checks"), list) or audit.get("patch") != previous.patch:
+        _fail("the set-start baseline has no usable audit")
+    for name, data in (("lookupHash", previous.raw), ("binsHash", previous.bins), ("patchNotesHash", prior_notes)):
+        if audit.get(name) != tft.json_hash(data):
+            _fail(f"previous audit {name} does not match its archived evidence")
+    for check in audit["checks"]:
+        if not _same(_values(previous, check["target"]), check["expected"]):
+            _fail(f"previous audited value is inconsistent: {check['what']}")
+    usable = lambda bins: {k: v for k, v in bins.items() if not (isinstance(v, dict) and "error" in v)}
+    if usable(candidate.bins) != usable(previous.bins):
+        keys = sorted(k for k in set(usable(candidate.bins)) | set(usable(previous.bins))
+                      if candidate.bins.get(k) != previous.bins.get(k))
+        _fail(f"unverified timing/bin changes for {', '.join(keys[:5])}")
+
+
+def _overrides_path(candidate, previous):
+    from tft import sim as tft
+    for patch in (candidate.patch, previous.patch):
+        path = os.path.join(tft.set_dir(candidate.set_no), patch, "overrides.json")
+        if os.path.exists(path):
+            return os.path.relpath(path, tft.BASE_DIR)
+    return os.path.relpath(os.path.join(tft.set_dir(candidate.set_no), previous.patch, "overrides.json"), tft.BASE_DIR)
+
+
+def _review_path(baseline, candidate):
+    return Path(baseline.dir).parent / "patch-reviews" / f"{candidate.patch}.json"
+
+
+def _launch_pins(overrides, previous, candidate, checks):
+    """A hand correction is a decision about one value of one lookup. Where the
+    candidate's lookup moved that value and the correction now disagrees with
+    it, the decision is stale: stop with the file to edit. A field a note check
+    decides is the check's, and the check is enforced."""
+    from tft import sim as tft
+    verified = {(c["target"]["kind"], c["target"]["api"], c["target"].get("form"),
+                 c["target"].get("stat", c["target"].get("row"))) for c in checks}
+    old, new = _normalized(previous, {}), _normalized(candidate, {})
+    final = _normalized(candidate, overrides)
+
+    def at(snap, kind, api, form, field_kind, field, positions):
+        entity = ({**snap.units, **snap.extras} if kind == "unit" else snap.items if kind == "item"
+                  else snap.traits).get(api)
+        if entity is not None and form:
+            entity = (entity.get("forms") or {}).get(form)
+        if entity is None:
+            return None
+        if field_kind == "stats":
+            return (entity.get("stats") or {}).get(field)
+        row = (entity.get("curve") or {}).get(field)
+        if not row:
+            return None
+        if kind == "trait":
+            columns = {int(c): v for c, v in row}
+            return [columns.get(p) for p in positions]
+        return [tft.curve_at(row, p) for p in positions]
+
+    for group, kind in (("units", "unit"), ("items", "item"), ("traits", "trait")):
+        for api, correction in sorted((overrides.get(group) or {}).items()):
+            if not isinstance(correction, dict):
+                continue
+            blocks = [(None, correction)] + (sorted((correction.get("forms") or {}).items()) if kind == "unit" else [])
+            for form, values in blocks:
+                for field_kind in ("stats", "curve"):
+                    if field_kind == "stats" and kind != "unit":
+                        continue
+                    for field, pinned in sorted((values.get(field_kind) or {}).items()):
+                        if field_kind == "stats":
+                            positions = None
+                        elif kind == "trait":
+                            positions = sorted(int(c) for c in pinned)
+                        elif kind == "unit":
+                            positions = [1, 2, 3, 4] if not isinstance(pinned, list) or len(pinned) <= 1 \
+                                else list(range(1, min(len(pinned), 4) + 1))
+                        else:
+                            positions = [1]
+                        if (kind, api, form, field) in verified:
+                            continue
+                        before, after = (at(s, kind, api, form, field_kind, field, positions) for s in (old, new))
+                        now = at(final, kind, api, form, field_kind, field, positions)
+                        if _comparable(before, after) or _comparable(now, after):
+                            continue
+                        where = f"{api}{' ' + form if form else ''} {field_kind} {field}"
+                        raise ReviewRequired(
+                            f"{where}: the lookup moved it from {before} to {after} under the hand correction "
+                            f"({now}) in {_overrides_path(candidate, previous)}. Delete the correction there to take "
+                            f"the lookup's value, or keep it with a lookupChanges record (decision "
+                            f"keep-reviewed-value) in {os.path.relpath(_review_path(previous, candidate), tft.BASE_DIR)}; "
+                            "then run the refresh again")
+
+
+def _launch_unresolved(audit, overrides, checks):
+    """List every hand correction no note check confirms among the audit's
+    source limitations (what api_meta shows as sourceLimitations)."""
+    verified = {(c["target"]["kind"], c["target"]["api"]) for c in checks}
+    unresolved = [u for u in audit.get("unresolved", []) if not str(u.get("id", "")).startswith("hand-correction:")]
+    for group, kind in (("units", "unit"), ("items", "item"), ("traits", "trait")):
+        for api, correction in sorted((overrides.get(group) or {}).items()):
+            fields = [k for k, v in (correction or {}).items() if not k.startswith("_") and v]
+            if not fields or (kind, api) in verified:
+                continue
+            unresolved.append({"id": f"hand-correction:{kind}:{api}", "status": "unverified", "kind": kind, "api": api,
+                               "detail": "hand correction (" + ", ".join(sorted(fields)) + ") carried from before the "
+                                         "set's first notes; no Riot patch note confirms it",
+                               "source": correction.get("_source")})
+    audit["unresolved"] = unresolved
+
+
+def _launch_baseline(candidate, previous):
+    """The previous snapshot (the set's PBE one) as a reconcile baseline: a
+    synthetic set-start audit with no checks, bound to its own files, and no
+    notes already reviewed. Without a previous snapshot, the candidate's own
+    lookup with no corrections stands in for it."""
+    from tft import sim as tft
+    prior = {"changes": [], "notes": []}
+    baseline = copy(previous) if previous is not None else _normalized(candidate, {})
+    metatft = ((baseline.meta or {}).get("metatft") or {}) if previous is not None else {}
+    baseline.audit = {
+        "schemaVersion": 1, "patch": baseline.patch, "checks": [], "unresolved": [],
+        "purpose": "Set-start audit: the set's first Riot notes checked against its lookup. A bounded "
+                   "patch-note audit, not certification of every upstream game value.",
+        "setStart": {"baselinePatch": previous.patch if previous is not None else None,
+                     "baselineRelease": metatft.get("release"), "baselineGenerated": metatft.get("generated"),
+                     "baselineLookupHash": tft.json_hash(previous.raw) if previous is not None else None},
+        "lookupHash": tft.json_hash(baseline.raw), "binsHash": tft.json_hash(baseline.bins),
+        "patchNotesHash": tft.json_hash(prior)}
+    return baseline, prior
+
+
+def launch_applies(previous, candidate, notes, *, set_audited):
+    """Does the set-start policy decide this transition? Yes when the set has no
+    audited snapshot yet (`previous` is its PBE snapshot, or None), and when
+    `previous` was published by the set-start policy itself and the candidate is
+    a regenerated lookup of the same patch under the same notes. Every other
+    transition is a normal `reconcile`: once the notes change (a dated update, the
+    next patch), the full review applies. Later audits keep `setStart` as
+    provenance; only the latest automatic record's policy grants the exception."""
+    from tft import sim as tft
+    audit = previous.audit if previous is not None else None
+    if not audit:
+        return not set_audited
+    return (bool(audit.get("setStart")) and (audit.get("automatic") or {}).get("policy") == "set-start"
+            and previous.patch == candidate.patch and audit.get("patchNotesHash") == tft.json_hash(notes))
+
+
+def reconcile_launch(candidate, previous, notes, *, review=None):
+    """`reconcile` for a set start (see LAUNCH_POLICY and launch_applies).
+
+    The notes are reconciled against `previous`, the set's PBE snapshot: an arrow
+    line has to find its field there (or in a reviewed mapping) and the candidate
+    has to hold its old or new value, exactly as in `reconcile`. What differs: no
+    previous audit or notes are required, the launch article's plain bullets are
+    recorded, and the lookup's other differences from the PBE snapshot are recorded
+    (`unreviewedLookupChanges`) instead of needing a definition review, except where
+    a hand correction sits on a moved value. A person answers what it cannot decide
+    in tft/data/set<N>/patch-reviews/<patch>.json, as for any patch; the message
+    says which file and the bindings it needs."""
+    from tft import sim as tft
+    # launch_applies decided this is a set start: with an audit behind it, that
+    # audit is the set-start one and the lookup was regenerated under it.
+    regeneration = previous is not None and bool(previous.audit)
+    baseline = previous
+    try:
+        if regeneration:
+            prior = None
+        else:
+            baseline, prior = _launch_baseline(candidate, previous)
+            path = _review_path(baseline, candidate)
+            if review is None and path.exists():
+                review = json.loads(path.read_text())
+        return _reconcile(candidate, baseline, notes, review, launch=True, prior_notes=prior)
+    except ReviewRequired as error:
+        if regeneration:
+            raise
+        bindings = {"lookupHash": tft.json_hash(candidate.raw), "binsHash": tft.json_hash(candidate.bins),
+                    "patchNotesHash": tft.json_hash(notes), "previousAuditHash": tft.json_hash(baseline.audit)}
+        raise ReviewRequired(
+            f"{error}. Set {candidate.set_no} start: answer it in "
+            f"{os.path.relpath(_review_path(baseline, candidate), tft.BASE_DIR)} (schema 1, patch {candidate.patch}, "
+            f"previousPatch {baseline.patch}, source {notes.get('url')}, bindings {json.dumps(bindings)})") from None
     except (KeyError, TypeError, IndexError, ValueError, AttributeError) as exc:
         _fail(f'malformed or unsupported staged TFT evidence: {exc}')

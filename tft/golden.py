@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import itertools
 import json
+import shutil
 import math
 import os
 import random
@@ -25,6 +26,42 @@ from tft import sim as tft
 
 GOLDEN_DIR = os.path.join(tft.TFT_DATA_DIR, "golden")
 GOLDEN_FIGHTS = os.path.join(GOLDEN_DIR, "fights.json")
+# Set 18's fixtures predate per-set directories and stay where they were;
+# every later set keeps its own under golden/set<N>/.
+LEGACY_SET = 18
+
+
+def golden_dir(set_no):
+    return GOLDEN_DIR if set_no == LEGACY_SET else os.path.join(GOLDEN_DIR, f"set{set_no}")
+
+
+# A later set's fixtures carry a frozen copy of the snapshot they were made
+# from: its active patch archive is rewritten by every PBE build and by the
+# launch notes, which must not move a regression fixture. Set 18's fixtures
+# pin 18.3, an archive no refresh rewrites.
+SNAPSHOT_DIR = "snapshot"
+SNAPSHOT_FILES = ("metatft.json", "meta.json", "bins.json", "overrides.json", "audit.json",
+                  "communitydragon.json", "patchnotes.json")
+
+
+def fixture_snapshot(prov, directory):
+    """The snapshot a fixture replays against: its frozen copy when it has one."""
+    frozen = prov.get("snapshotDir")
+    if frozen:
+        return tft.Snapshot(prov["set"], prov["patch"], directory=os.path.join(directory, frozen))
+    return tft.load_snapshot(prov["set"], prov["patch"])
+
+
+def freeze_snapshot(snap, directory):
+    target = os.path.join(directory, SNAPSHOT_DIR)
+    os.makedirs(target, exist_ok=True)
+    for name in os.listdir(target):
+        os.remove(os.path.join(target, name))
+    for name in SNAPSHOT_FILES:
+        source = os.path.join(snap.dir, name)
+        if os.path.exists(source):
+            shutil.copyfile(source, os.path.join(target, name))
+    return SNAPSHOT_DIR
 RANDOM_PER_CELL = 2
 TOP_PER_CELL = 2
 CELL_ROWS = 20
@@ -120,9 +157,9 @@ def provenance(snap, reason=None):
             "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
-def with_history(prov, name):
+def with_history(prov, name, directory=GOLDEN_DIR):
     """Retain the exact previous artifact identity before replacing it."""
-    path = os.path.join(GOLDEN_DIR, name)
+    path = os.path.join(directory, name)
     if not os.path.exists(path):
         return prov
     with open(path, "rb") as f:
@@ -191,43 +228,59 @@ def gen_cells(cached):
     return out
 
 
+def _recorded_patch(set_no):
+    """The patch a set's existing fixtures were generated at, so a
+    regeneration after a model change moves only the model (AGENTS.md)."""
+    try:
+        with open(os.path.join(golden_dir(set_no), "fights.json")) as f:
+            prov = json.load(f)["provenance"]
+        return prov["patch"] if prov["set"] == set_no else None
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def cmd_gen(args):
-    snap = tft.load_snapshot()
+    set_no = args.set or LEGACY_SET
+    snap = tft.load_snapshot(set_no, args.patch or _recorded_patch(set_no))
+    directory = golden_dir(set_no)
     paths = tft.cell_paths(snap)
     cached = {}
     for (slug, key), p in paths.items():
         if not os.path.exists(p):
             sys.exit(f"cell {slug}/{key} is not cached for the current code and data; "
-                     "run `cli.py tft warm` first")
+                     f"run `cli.py tft warm --set {snap.set_no}` first")
         with open(p) as f:
             cell = json.load(f)
         cell.pop("coreAnalysis", None)
         cell["rows"] = cell["rows"][:max(CELL_ROWS, TOP_PER_CELL)]
         cached[(slug, key)] = cell
-    os.makedirs(GOLDEN_DIR, exist_ok=True)
+    os.makedirs(directory, exist_ok=True)
     prov = provenance(snap, args.reason)
+    if set_no != LEGACY_SET:
+        prov["snapshotDir"] = freeze_snapshot(snap, directory)
     if args.only in (None, "fights"):
         t0 = time.time()
         cases = gen_fights(snap, cached)
-        fight_prov = with_history(prov, "fights.json")
-        with open(GOLDEN_FIGHTS, "w") as f:
+        fight_prov = with_history(prov, "fights.json", directory)
+        with open(os.path.join(directory, "fights.json"), "w") as f:
             json.dump({"kind": "tft-fights", "provenance": fight_prov, "cases": enc(cases)},
                       f, separators=(",", ":"))
         print(f"fights.json: {len(cases)} fights in {time.time() - t0:.1f}s")
     if args.only in (None, "cells"):
         cells = gen_cells(cached)
-        cell_prov = with_history(prov, "cells.json")
-        with open(os.path.join(GOLDEN_DIR, "cells.json"), "w") as f:
+        cell_prov = with_history(prov, "cells.json", directory)
+        with open(os.path.join(directory, "cells.json"), "w") as f:
             json.dump({"kind": "tft-cells", "provenance": cell_prov, "cells": cells},
                       f, separators=(",", ":"))
         print(f"cells.json: {len(cells)} cells, {CELL_ROWS} rows each")
 
 
 def cmd_compare(args):
-    with open(GOLDEN_FIGHTS) as f:
+    directory = golden_dir(args.set)
+    with open(os.path.join(directory, "fights.json")) as f:
         fixture = json.load(f)
     prov = fixture["provenance"]
-    snap = tft.load_snapshot(prov["set"], prov["patch"])
+    snap = fixture_snapshot(prov, directory)
     item_fx = tft.load_item_effects(snap.set_no)
     trait_fx = tft.load_trait_effects(snap.set_no)
     dummy = prov.get("dummy", tft.dummies_for(snap))
@@ -291,12 +344,16 @@ def main(argv=None):
     p_gen = sub.add_parser("gen", help="regenerate golden fights.json and/or cells.json")
     p_gen.add_argument("--only", choices=("fights", "cells"))
     p_gen.add_argument("--reason", help="deliberate model change recorded in fixture provenance")
+    p_gen.add_argument("--set", type=int, help=f"set to generate (default: {LEGACY_SET})")
+    p_gen.add_argument("--patch", help="patch to generate at (default: the set's existing fixtures' patch, "
+                                       "else its newest)")
     p_gen.set_defaults(fn=cmd_gen)
 
     p_cmp = sub.add_parser("compare", help="replay golden fights and diff against recorded benchmark")
     p_cmp.add_argument("--unit", nargs="*", help="unit names or api names to check (default: all)")
     p_cmp.add_argument("--driver", nargs="*", help="driver names to check")
     p_cmp.add_argument("--max-report", type=int, default=12)
+    p_cmp.add_argument("--set", type=int, default=LEGACY_SET, help=f"set whose fixtures to replay (default: {LEGACY_SET})")
     p_cmp.add_argument("-v", "--verbose", action="store_true")
     p_cmp.set_defaults(fn=cmd_compare)
 

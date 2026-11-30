@@ -55,7 +55,7 @@ impl CalcId {
     pub const MISSING: CalcId = CalcId(u32::MAX);
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Scaling {
     /// The coefficient is the damage at the unit's base attack damage for
     /// the star; it scales with the attack damage it has.
@@ -73,8 +73,11 @@ pub enum Scaling {
     Calc(CalcId),
     /// No scaling: the coefficient itself.
     None,
-    /// A scaling the engine does not model: reads as 0 (Python warned once).
-    Unknown,
+    /// A scaling the engine does not compute itself (the data's
+    /// `AttackSpeed`, `ManaPerAttack`, `Level`, …): the driver hands the
+    /// value to `calc_rt` under the scaling's own name, and without one it
+    /// reads as 0 (Python warned once).
+    Named(String),
     /// A calc reference the kit cannot resolve: an error when evaluated,
     /// as Python's KeyError was.
     MissingCalc,
@@ -95,7 +98,8 @@ pub enum TermKind {
     Runtime(String),
     /// A value already resolved at this star.
     Flat(f64),
-    Scaled { coef: f64, scaling: Scaling, pre_add: Option<f64> },
+    /// `coef * (scaling + pre_add) + post_add`.
+    Scaled { coef: f64, scaling: Scaling, pre_add: Option<f64>, post_add: Option<f64> },
 }
 
 #[derive(Clone, Debug)]
@@ -247,7 +251,7 @@ impl Kit {
                                                 None => Scaling::MissingCalc,
                                             }
                                         } else {
-                                            Scaling::Unknown
+                                            Scaling::Named(other.to_string())
                                         }
                                     }
                                 }
@@ -257,7 +261,11 @@ impl Kit {
                             Some(v) => Some(v.extract::<f64>()?),
                             None => None,
                         };
-                        TermKind::Scaled { coef: reqf(&t, "coef")?, scaling, pre_add }
+                        let post_add = match get(&t, "postAdd")? {
+                            Some(v) => Some(v.extract::<f64>()?),
+                            None => None,
+                        };
+                        TermKind::Scaled { coef: reqf(&t, "coef")?, scaling, pre_add, post_add }
                     }
                 };
                 terms.push(Term { kind, op });
@@ -266,6 +274,26 @@ impl Kit {
         }
         Ok(Kit { unit_name: unit_name.to_string(), stats, base_ad, hp_star, dot_crit_periods, rows, row_names,
                  calcs, calc_names })
+    }
+
+    /// A kit built by hand, for the engine's own tests (Python builds every
+    /// real one): the stats, the star's attack damage and health, rows by
+    /// name and whole calcs.
+    #[cfg(test)]
+    pub fn for_test(stats: Stats, base_ad: f64, hp_star: f64, rows: &[(&str, f64)],
+                    calcs: Vec<Calc>) -> Kit {
+        let mut row_names = HashMap::new();
+        let mut values = Vec::new();
+        for (name, value) in rows {
+            row_names.insert(name.to_string(), values.len() as u32);
+            values.push(*value);
+        }
+        let mut calc_names = HashMap::new();
+        for (index, calc) in calcs.iter().enumerate() {
+            calc_names.insert(calc.name.clone(), index as u32);
+        }
+        Kit { unit_name: "test".to_string(), stats, base_ad, hp_star,
+              dot_crit_periods: HashMap::new(), rows: values, row_names, calcs, calc_names }
     }
 
     /// The id of a curve row, `RowId::MISSING` when the kit has none by
@@ -316,7 +344,7 @@ impl Kit {
                     None => runtime.get("runtime").unwrap_or(0.0),
                 },
                 TermKind::Flat(v) => *v,
-                TermKind::Scaled { coef, scaling, pre_add } => {
+                TermKind::Scaled { coef, scaling, pre_add, post_add } => {
                     let mut x = match scaling {
                         Scaling::AttackDamage => if base_ad != 0.0 { ad / base_ad } else { 1.0 },
                         Scaling::AbilityPower => ap / 100.0,
@@ -328,14 +356,17 @@ impl Kit {
                         Scaling::Calc(other) => self.calc_value(*other, ad, ap, max_hp, armor, mr,
                                                                 base_ad, runtime),
                         Scaling::None => 1.0,
-                        Scaling::Unknown => 0.0,
+                        Scaling::Named(name) => runtime.get(name).unwrap_or(0.0),
                         Scaling::MissingCalc => panic!("{}: {} scales with a calc the kit does not have",
                                                        self.unit_name, calc.name),
                     };
                     if let Some(p) = pre_add {
                         x += p;
                     }
-                    coef * x
+                    match post_add {
+                        Some(p) => coef * x + p,
+                        None => coef * x,
+                    }
                 }
             };
             match term.op {
@@ -347,5 +378,79 @@ impl Kit {
             }
         }
         acc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scaled(coef: f64, scaling: Scaling, pre_add: Option<f64>, post_add: Option<f64>, op: Op) -> Term {
+        Term { kind: TermKind::Scaled { coef, scaling, pre_add, post_add }, op }
+    }
+
+    fn kit(calcs: Vec<Calc>) -> Kit {
+        Kit::for_test(Stats::default(), 50.0, 1000.0, &[("Duration", 3.0)], calcs)
+    }
+
+    fn fold(kit: &Kit, name: &str, runtime: Runtime<'_>) -> f64 {
+        // 75 attack damage on a base of 50, 150 ability power, 2000 health
+        kit.calc_value(kit.calc(name), 75.0, 150.0, 2000.0, 40.0, 30.0, 50.0, runtime)
+    }
+
+    #[test]
+    fn the_engines_own_scalings() {
+        let k = kit(vec![
+            Calc { name: "PhysicalDamageCalc1".into(), dtype: DType::Physical,
+                   terms: vec![scaled(200.0, Scaling::AttackDamage, None, None, Op::Add),
+                               scaled(40.0, Scaling::AbilityPower, None, None, Op::Add)] },
+            Calc { name: "HealthCalc1".into(), dtype: DType::Magic,
+                   terms: vec![scaled(0.1, Scaling::HealthMax, None, None, Op::Add),
+                               scaled(2.0, Scaling::Armor, None, None, Op::Add),
+                               scaled(1.0, Scaling::MagicResist, None, None, Op::Add)] },
+        ]);
+        // 200 at base attack damage is 300 at 1.5 times it; 40 per 100 ability power
+        assert_eq!(fold(&k, "PhysicalDamageCalc1", Runtime::NONE), 300.0 + 60.0);
+        assert_eq!(fold(&k, "TFTCalculationAttributes.PhysicalDamageCalc1", Runtime::NONE), 360.0);
+        assert_eq!(fold(&k, "HealthCalc1", Runtime::NONE), 200.0 + 80.0 + 30.0);
+        assert_eq!(k.calc("NoSuchCalc"), CalcId::MISSING);
+        assert_eq!(k.row("NoSuchRow"), RowId::MISSING);
+        assert_eq!(k.row_value(k.row("Duration")), 3.0);
+    }
+
+    #[test]
+    fn a_scaling_the_engine_does_not_compute_comes_from_the_driver() {
+        let k = kit(vec![Calc { name: "GenericCalc1".into(), dtype: DType::Magic,
+                                terms: vec![scaled(2.0, Scaling::Named("AttackSpeed".into()), None, None, Op::Add)] }]);
+        assert_eq!(fold(&k, "GenericCalc1", Runtime::NONE), 0.0);
+        assert_eq!(fold(&k, "GenericCalc1", Runtime { values: &[("AttackSpeed", 1.25)] }), 2.5);
+    }
+
+    #[test]
+    fn pre_add_goes_inside_the_coefficient_and_post_add_outside() {
+        let k = kit(vec![
+            // 0.3 a stack, plus one: a multiplier that starts at 1
+            Calc { name: "GenericCalc1".into(), dtype: DType::Magic,
+                   terms: vec![scaled(0.3, Scaling::Stack, None, Some(1.0), Op::Add)] },
+            // (ability power / 100 - 1) * 4: only the bonus counts
+            Calc { name: "GenericCalc2".into(), dtype: DType::Magic,
+                   terms: vec![scaled(4.0, Scaling::AbilityPower, Some(-1.0), None, Op::Add)] },
+            Calc { name: "MagicDamageCalc1".into(), dtype: DType::Magic,
+                   terms: vec![Term { kind: TermKind::Flat(100.0), op: Op::Add },
+                               scaled(1.0, Scaling::Calc(CalcId(0)), None, None, Op::Multiply)] },
+        ]);
+        assert_eq!(fold(&k, "GenericCalc1", Runtime::NONE), 1.0);
+        assert_eq!(fold(&k, "GenericCalc1", Runtime { values: &[("Stack", 2.0)] }), 0.3 * 2.0 + 1.0);
+        assert_eq!(fold(&k, "GenericCalc2", Runtime::NONE), 2.0);
+        // a calc scaling with another calc sees the same runtime values
+        assert_eq!(fold(&k, "MagicDamageCalc1", Runtime { values: &[("Stack", 2.0)] }), 100.0 * 1.6);
+    }
+
+    #[test]
+    fn a_runtime_term_reads_its_own_key_then_the_generic_one() {
+        let k = kit(vec![Calc { name: "GenericCalc1".into(), dtype: DType::Magic,
+                                terms: vec![Term { kind: TermKind::Runtime("runtime".into()), op: Op::Add }] }]);
+        assert_eq!(fold(&k, "GenericCalc1", Runtime::NONE), 0.0);
+        assert_eq!(fold(&k, "GenericCalc1", Runtime { values: &[("runtime", 7.0)] }), 7.0);
     }
 }
