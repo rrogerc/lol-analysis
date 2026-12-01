@@ -103,6 +103,32 @@ function checkBuildsItems() {
   ++passedSuites;
 }
 
+function checkBuildsKitNotes() {
+  // A kit's notes fold into a dropdown under the item pool, one bullet each.
+  const { context, element } = loadDashboard();
+  const notes = [
+    "The fight starts from Aphelios's own starting loadout: Calibrum as main weapon.",
+    "Calibrum: Moonshot (Q) is cast when no mark is waiting. A mark lasts 4.5 s: one per target.",
+    "Sentry (Crescendum's Q) arms 0.35 s after the cast: it copies the off-hand weapon.",
+    "Null Sphere (Q) and Force Pulse (E): both go out on cooldown.",
+    "Not scored: Severum's healing.",
+  ];
+  context.bstate.meta = {
+    champions: [{ slug: "aphelios", name: "Aphelios", pool: [], notes }, { slug: "kayle", name: "Kayle", pool: [], notes: [] }],
+    pool: [], boots: [], excluded: [], itemsPatch: "16.23",
+  };
+  const box = element("pool-notes"), bullets = () => element("pool-notes-list").children;
+  context.renderPool("aphelios");
+  assert.deepEqual([box.tagName, box.hidden, box.attributes.open], ["details", false, undefined], "The notes are a dropdown, closed until asked for");
+  assert.equal(box.querySelector("summary").textContent, "How the model plays Aphelios (5)");
+  assert.deepEqual(bullets().map(li => li.textContent), notes, "A bullet per note, in the kit's order and words");
+  assert.deepEqual(bullets().map(li => li.querySelector("strong")?.textContent), [undefined, "Calibrum:", undefined, "Null Sphere (Q) and Force Pulse (E):", "Not scored:"],
+    "A note's label is in bold; a sentence with a colon in it is not a label");
+  context.renderPool("kayle");
+  assert.deepEqual([box.hidden, bullets().length], [true, 0], "A kit without notes shows no dropdown");
+  ++passedSuites;
+}
+
 async function checkBuildsPicker() {
   // Only reviewed kits reach the tab: the unreviewed drafts' search box,
   // banners, tag and filter are gone for good.
@@ -1144,12 +1170,13 @@ async function checkMatchups() {
   await checkChampionTabRemoved();
   checkOnetricks();
   checkBuildsItems();
+  checkBuildsKitNotes();
   await checkBuildsPicker();
   await checkBuildsSizes();
   await checkBuildsFights();
   await checkBuildsLeaderboard();
   await checkMatchups();
-  console.log(`LoL UI tests passed (${passedSuites} suites: champion-retirement, onetricks, items, picker, build-sizes, fights, leaderboard, matchups).`);
+  console.log(`LoL UI tests passed (${passedSuites} suites: champion-retirement, onetricks, items, kit-notes, picker, build-sizes, fights, leaderboard, matchups).`);
 })().catch(err => {
   console.error(err);
   process.exit(1);

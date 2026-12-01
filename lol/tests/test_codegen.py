@@ -328,6 +328,8 @@ class TestLints(unittest.TestCase):
         self.assertIn("maxOrder", errs(maxOrder=["Q", "W"]))
         self.assertIn('"attack" may only be', errs(attack={"windupFraction": 0.2}))
         self.assertEqual(errs(attack={"never": True}), "")
+        self.assertIn("short label", errs(notes=["Leap Strike goes out on cooldown.", "Mana: not modeled."]))
+        self.assertIn("short label", errs(notes=["Mana: not modeled.", "The fight opens from a long clause that is no label at all: it reads on."]))
         gen = json.loads(json.dumps(self.jax_kit["gen"]))
         gen["Q"]["damage"]["base"][4] = 231  # not a number any source states
         self.assertIn("gen.Q.damage.base = 231", errs(gen=gen))
@@ -335,6 +337,16 @@ class TestLints(unittest.TestCase):
         ab = json.loads(json.dumps(self.jax_kit["abilities"]))
         ab["R"]["damage"] = {"base": [1]}
         self.assertIn("abilities.R may hold only", errs(abilities=ab))
+
+    def test_every_kit_labels_its_notes(self):
+        # hand-encoded kits as well: the Builds tab lists each champion's
+        # notes as bullets under their labels, and none comes without notes
+        for name in sorted(os.listdir(kd.KITS_DIR)):
+            with open(os.path.join(kd.KITS_DIR, name)) as f:
+                notes = json.load(f).get("notes")
+            self.assertTrue(notes, name)
+            for note in notes:
+                self.assertRegex(note, kd.NOTE_LABEL, name)
 
 
 class TestReferenceDriver(unittest.TestCase):

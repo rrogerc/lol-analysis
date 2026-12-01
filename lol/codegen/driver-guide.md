@@ -254,7 +254,7 @@ Values by dotted path; every error names the path, so use `?`:
   "generated": true,
   "reviewed": false,
   "maxOrder": ["Q", "E", "W"],
-  "notes": ["one plain sentence per rotation rule or assumption: a reader decides from these whether to trust the numbers"],
+  "notes": ["Label: one plain sentence or two per rotation rule or assumption. A reader decides from these whether to trust the numbers"],
   "assumed": [{"path": "gen.R.assumedStacks", "why": "permanent stacks a level 16 champion plausibly has"}],
   "abilities": {
     "Q": {"name": "...", "cooldownS": [8, 7.5, 7, 6.5, 6]},
@@ -273,8 +273,12 @@ Values by dotted path; every error names the path, so use `?`:
   wiki text states. A number that is an assumption of yours (an assumed stack
   count, a travel time) must be listed in `assumed` with its path and reason.
   Keep assumptions few.
-- `notes` are shown to the user: the opening, what is cast when, what is
-  ignored and why, and every open question you had to settle.
+- `notes` are shown to the user as a list of bullets: the opening, what is
+  cast when, what is ignored and why, and every open question you had to
+  settle. Open each note with what it is about and a colon, at most 40
+  characters with no period in it: the ability with its slot
+  (`Leap Strike (Q): ...`) or the topic (`Skill order: ...`, `Mana: ...`,
+  `Not modeled: ...`). The list shows that label in bold.
 - `attack`: the script fills `attack.windupFraction` and `attack.ranged` from
   Riot's base stats. Write `"attack": {"never": true}` (nothing else) only for
   a pure caster: a champion whose damage is its abilities and who, played

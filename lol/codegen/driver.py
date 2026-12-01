@@ -260,6 +260,11 @@ def lint_driver(src):
     return errors
 
 
+# How a note opens: what it is about, then a colon. The Builds tab lists the
+# notes as bullets with this label in bold (kitNote in web/static/lol.js).
+NOTE_LABEL = re.compile(r"[^:.]{1,40}: \S")
+
+
 def lint_kit(kit, name, known, *, allow_reviewed=False):
     errors = []
     if not isinstance(kit, dict):
@@ -274,6 +279,9 @@ def lint_kit(kit, name, known, *, allow_reviewed=False):
     notes = kit.get("notes")
     if not isinstance(notes, list) or len(notes) < 2 or not all(isinstance(n, str) for n in notes):
         errors.append('kit: "notes" must list the rotation rules and assumptions')
+    elif not all(NOTE_LABEL.match(n) for n in notes):
+        errors.append('kit: every note must open with a short label and a colon '
+                      '("Leap Strike (Q): ...", "Not modeled: ..."), at most 40 characters')
     if "attack" in kit and kit["attack"] != {"never": True}:
         errors.append('kit: "attack" may only be {"never": true} (the script fills the rest)')
     ab = kit.get("abilities")

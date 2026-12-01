@@ -67,6 +67,23 @@ function renderChampionPicker() {
 
 // `slug`: the champion the card is about — the selected one, or in the
 // leaderboard the selected row's.
+// A kit note as a bullet, its label in bold to scan the list by. Every note
+// opens with one ("Calibrum: ...", "Not scored: ..."; lol/codegen/driver.py
+// holds drafts to the same pattern); a longer clause before a colon is a
+// sentence, and stays as written.
+function kitNote(text) {
+  const li = document.createElement("li");
+  const lead = /^[^:.]{1,40}: /.exec(text);
+  if (!lead) {
+    li.textContent = text;
+    return li;
+  }
+  const strong = document.createElement("strong");
+  strong.textContent = lead[0].trimEnd();
+  li.append(strong, text.slice(strong.textContent.length));
+  return li;
+}
+
 function renderPool(slug = bstate.champion) {
   const m = bstate.meta;
   const chip = it => {
@@ -87,9 +104,12 @@ function renderPool(slug = bstate.champion) {
   document.getElementById("pool-title").textContent =
     `Item pool${champ ? " for " + (champ.name || champ.slug) : ""} — ` +
     `${pool.length} items + ${m.boots.length} boots (patch ${m.itemsPatch})`;
+  // what the kit's rotation assumes: a bullet per note, folded away until asked for
   const notes = champ?.notes || [];
   const noteEl = document.getElementById("pool-notes");
-  noteEl.textContent = notes.join(" ");
+  noteEl.querySelector("summary").textContent =
+    `How the model plays ${champ?.name || champ?.slug || "this champion"} (${notes.length})`;
+  document.getElementById("pool-notes-list").replaceChildren(...notes.map(kitNote));
   noteEl.hidden = !notes.length;
   document.getElementById("pool-chips").replaceChildren(...pool.map(chip));
   document.getElementById("boots-chips").replaceChildren(...m.boots.map(chip));
