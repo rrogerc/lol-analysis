@@ -81,10 +81,16 @@ fn resolve_sheet<'py>(py: Python<'py>, base: &Bound<'py, PyDict>, level: i64,
     sheet::resolve(&base, level, &refs, pact).to_py(py)
 }
 
-/// math.exp(fsum(log(max(x, 1e-9)))/n): the geometric mean the rankings use.
+/// The geometric mean the rankings use, math.exp(fsum(w * log(max(x, 1e-9)))
+/// / fsum(w)): each of `xs` counted `weights` times over, once without them.
 #[pyfunction]
-fn geo_mean(xs: Vec<f64>) -> f64 {
-    fsum::geo_mean(&xs)
+#[pyo3(signature = (xs, weights=None))]
+fn geo_mean(xs: Vec<f64>, weights: Option<Vec<f64>>) -> PyResult<f64> {
+    let ws = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
+    if ws.len() != xs.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("one weight per value"));
+    }
+    Ok(fsum::geo_mean(&xs, &ws))
 }
 
 #[pymodule]

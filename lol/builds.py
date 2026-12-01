@@ -790,8 +790,10 @@ def simulate(sheet, kit, fx, level, ranks, target_hp, target_armor, target_mr,
 # "overall" cell, which ranks every build on all of the targets at once (see
 # overall_key). Five tiers ship, one per build size: the full build and the
 # four smaller sizes below, each at the level and against the dummies of
-# its size (ITEM_LEVELS, TARGET_STATS).
+# its size (ITEM_LEVELS, TARGET_STATS), which its overall cell weighs as
+# players' damage is split between them (TARGET_WEIGHTS).
 # targetBonusHp: the item/rune share of the dummy's HP (drives Giant Slayer)
+# weight: the target's share of the tier's overall ranking
 # duration: the fight's time limit, in seconds (FIGHT_LIMIT for every target)
 # slots: the build's size, boots included (DEFAULT_SLOTS where a scenario
 # doesn't say)
@@ -834,10 +836,38 @@ TARGET_STATS = {
 }
 
 
+# TARGET_WEIGHTS is where that player's damage goes, and so what each target
+# counts for in an overall ranking (overall_key), one set for every size: of
+# the damage a top, jungle, mid or bot player dealt to enemies who then
+# died, the share that landed on each class, supports aside, averaged over
+# the four roles. The damage is what each kill's recap credits its attackers
+# with, over 6.9M kills in 116k Master+ solo queue games (the lol-quant
+# timelines, patches 15.24 to 16.23), counted at the number of items the
+# attacker held. Squishy / bruiser / tank, in percent:
+#   items        0         1         2         3         4         5
+#   top      22/64/15  37/50/13  48/41/11  50/40/10  51/38/10  52/38/10
+#   jungle   53/39/ 7  55/38/ 8  53/38/ 9  53/37/ 9  54/37/ 9  55/37/ 9
+#   mid      67/28/ 5  61/32/ 7  55/37/ 9  54/37/ 9  55/36/ 9  56/36/ 8
+#   bot      85/12/ 2  70/24/ 5  55/36/10  52/37/11  50/38/12  51/38/11
+# The lanes pin early damage on the lane opponent; from two items on every
+# role's split is about the same, 53/37/10 on average, and that is the set
+# every size uses. It is close to the classes' share of picks (58/33/8):
+# the tank takes a little more than its numbers. By the attacker's own
+# class the tank's share runs from 8% (assassins) to 11% (marksmen) at two
+# items or more, and neither half of the patch range moved a share by more
+# than half a point. A recap holds about half of a player's damage to
+# champions (53%); what lands on an enemy who gets away is split by victim
+# nowhere in the timelines, so a tank that soaks damage and lives counts
+# for nothing here.
+TARGET_WEIGHTS = {"squishy": 0.53, "bruiser": 0.37, "tank": 0.10}
+
+
 def target_at(target, items):
-    """The stat dummy `target` as a build of `items` items meets it."""
+    """The stat dummy `target` as a build of `items` items meets it, and
+    its `weight` among the three."""
     hp, armor, mr, bonus = TARGET_STATS[target][items]
-    return dict(targetHp=hp, armor=armor, mr=mr, targetBonusHp=bonus)
+    return dict(targetHp=hp, armor=armor, mr=mr, targetBonusHp=bonus,
+                weight=TARGET_WEIGHTS[target])
 
 
 def _tier(tier, items):
@@ -1200,31 +1230,44 @@ def rank_key(r):
             else (1, INF, -r["total"]))
 
 
-def geo_mean(xs):
-    """exp(mean(log x)), floored at 1e-9: the engine's, so the workers'
-    ranking keys and the parent's are the same bits (its fsum is a port of
-    math.fsum)."""
-    return lol_engine.geo_mean(list(xs))
+def geo_mean(xs, weights=None):
+    """exp(mean(log x)), floored at 1e-9, each x counted `weights` times
+    over (once without them): the engine's, so the workers' ranking keys
+    and the parent's are the same bits (its fsum is a port of math.fsum)."""
+    return lol_engine.geo_mean(list(xs),
+                               None if weights is None else list(weights))
+
+
+def target_weights(targets):
+    """What each of `targets` ({key: scenario-shaped dict}) counts for in
+    the mean across them, in their order: its `weight`, 1 where a caller
+    ranks its targets level."""
+    return [t.get("weight", 1.0) for t in targets.values()]
 
 
 def overall_key(rs, targets):
     """Sort key across every target of a tier, best first: builds that kill
     all of them come before builds that leave one standing; within that, the
-    geometric mean of the kill times (kill_time, so a fight the limit ended
-    counts as the time it would have needed). The geometric mean weights each
-    target equally in percentage terms (10% slower on the tank and 10%
-    faster on the squishy is level pegging), and ranking by it is the same
-    as ranking by the mean regret against each target's own best build, so
-    no per-target optimum is needed to compute it. The interpolated times
-    break ties the same way, so builds landing on the same attack tick
-    everywhere are ordered by damage to spare."""
+    weighted geometric mean of the kill times (kill_time, so a fight the
+    limit ended counts as the time it would have needed). A geometric mean
+    reads every target in percentage terms, so the tank's longer fight
+    counts for no more than the squishy's short one, and each target's
+    weight (target_weights: TARGET_WEIGHTS on the tab) is how much of a
+    player's damage lands on that kind of enemy: with the squishy at 53% and
+    the tank at 10%, a percent on the squishy counts for about five on the
+    tank. Ranking by it is the same as ranking by the weighted mean regret
+    against each target's own best build, so no per-target optimum is
+    needed to compute it. The interpolated times break ties the same way, so
+    builds landing on the same attack tick everywhere are ordered by damage
+    to spare."""
     unkilled = sum(rs[k]["ttk"] is None for k in targets)
     times = [kill_time(rs[k], targets[k]["duration"]) for k in targets]
     if None in times:
         return (unkilled, INF, INF)
     effs = [rs[k]["ttk_eff"] if rs[k]["ttk"] is not None else t
             for k, t in zip(targets, times)]
-    return (unkilled, geo_mean(times), geo_mean(effs))
+    weights = target_weights(targets)
+    return (unkilled, geo_mean(times, weights), geo_mean(effs, weights))
 
 
 def _fight_row(r, duration, best):
@@ -1265,8 +1308,9 @@ def stage_target(sc, items):
     classes, keeps the scenario's own."""
     if sc.get("target") in TARGET_STATS and ITEM_LEVELS[items] < sc["level"]:
         return dict(target_at(sc["target"], items), duration=sc["duration"])
-    return {k: sc.get(k, 0.0) for k in ("targetHp", "armor", "mr",
-                                        "targetBonusHp", "duration")}
+    return dict({k: sc.get(k, 0.0) for k in ("targetHp", "armor", "mr",
+                                             "targetBonusHp", "duration")},
+                weight=sc.get("weight", 1.0))
 
 
 def stage_times(champ, kit, pool, effects, ids, targets):
@@ -1349,7 +1393,7 @@ def compute_tier(slug, tier, paths, log=None):
     generations. Returns {key: payload}. Every row carries the build's fight
     against every target of the tier under `vs`; per-target cells also keep
     their own fight's numbers flat, and the overall cell adds `mean` (the
-    geometric mean it is ranked by) and `kills`."""
+    weighted geometric mean it is ranked by) and `kills`."""
     import time
     t0 = time.time()
     keys = tier_scenarios(tier)
@@ -1384,8 +1428,9 @@ def compute_tier(slug, tier, paths, log=None):
             stages[tuple(ids)] = stage_times(champ, kit, pool, effects, ids,
                                              targets)
         overall_cell = SCENARIOS[key].get("overall")
+        weights = target_weights(targets)
         times = {owned: ((None if None in ts.values()
-                          else geo_mean(list(ts.values())))
+                          else geo_mean(list(ts.values()), weights))
                          if overall_cell else ts[key])
                  for owned, ts in stages[tuple(ids)].items()}
         items_ = ids[1:]
@@ -1410,7 +1455,8 @@ def compute_tier(slug, tier, paths, log=None):
                 times = [kill_time(rs[k], t["duration"])
                          for k, t in targets.items()]
                 row["kills"] = sum(rs[k]["ttk"] is not None for k in targets)
-                row["mean"] = (round(geo_mean(times), 2)
+                weights = target_weights(targets)
+                row["mean"] = (round(geo_mean(times, weights), 2)
                                if None not in times else None)
             else:
                 r = rs[key]
@@ -1959,10 +2005,10 @@ class _Bounds:
     Per target key: [the latest expected kill time a killer may have (INF:
     any), the least total a survivor needs (-INF: any; INF: none), a lower
     bound on the fastest kill of that target by any build (0: unknown)].
-    For the overall key: [the most survivors allowed, the largest geometric
-    mean at that count, the keep-th row's ids]; builds that leave the same
-    targets standing all tie on the overall key, so the ids that break ties
-    travel too. A list that isn't full yet bounds nothing."""
+    For the overall key: [the most survivors allowed, the largest weighted
+    geometric mean at that count, the keep-th row's ids]; builds that leave
+    the same targets standing all tie on the overall key, so the ids that
+    break ties travel too. A list that isn't full yet bounds nothing."""
     # Two values and a bound, or two values and a build's ids. The engine
     # reads the table through its address, so the width is the engine's: room
     # for the largest build it holds (an engine built before it exported the
@@ -2029,7 +2075,8 @@ def _engine_ctx(ctx):
     items = {i: (stat_pairs(pool[i]), effects.get(i, {}),
                  pool[i]["shop"]["prices"]["total"]) for i in ids}
     targets = [(k, t["targetHp"], t["armor"], t["mr"], t["duration"],
-                t.get("targetBonusHp", 0.0)) for k, t in ctx["targets"].items()]
+                t.get("targetBonusHp", 0.0), t.get("weight", 1.0))
+               for k, t in ctx["targets"].items()]
     return lol_engine.Ctx(
         champ_base(ctx["champ"]), ctx["level"], ctx["ranks"], ctx["kit"], items,
         {i: list(ctx["groups"].get(i, ())) for i in ids}, dict(ctx["caps"]),
@@ -2087,7 +2134,8 @@ def enumerate_builds(champ, pool, effects, kit, level, ranks, targets,
     """Rank every boots + item combination against each target in one pass.
     A build is `slots` items, boots included, or fewer under a `budget`.
     `targets` is {key: scenario-shaped dict: targetHp, armor, mr,
-    duration, targetBonusHp}. Returns ({key: results}, count): per target
+    duration, targetBonusHp, and optionally the `weight` it has on the
+    overall list}. Returns ({key: results}, count): per target
     the top-`keep` (ids, sheet, {target key: fight result}) best-first by
     rank_key, plus, with `overall` set, a list under that key ranked by
     overall_key across every target; and how many builds were ranked (boots

@@ -238,9 +238,22 @@ function scenarioFacts(facts) {
 // are simulated together, so every scenario of a size lists the same set.
 const targetFacts = sc => (sc.targets?.length ? sc.targets : sc.overall ? [] : [sc]).map(t =>
   `${t.target ? t.target[0].toUpperCase() + t.target.slice(1) : "Target"}: ${dummyStats(t)}`);
-// How the overall scenario ranks `who` (builds, champions) across them.
-const overallFact = who =>
-  `Ranked on every target at once, by the geometric mean of kill times, ${who} that kill all of them first`;
+// What each target of an overall scenario counts for in its mean, as shares
+// of the whole: "squishy 53%, bruiser 37%, tank 10%" (builds.py
+// TARGET_WEIGHTS). Empty when the targets count alike.
+function overallWeights(sc) {
+  const ts = sc.targets || [];
+  const ws = ts.map(t => t.weight ?? 1);
+  if (ws.every(w => w === ws[0])) return "";
+  const sum = ws.reduce((a, w) => a + w, 0);
+  return ts.map((t, i) => `${t.target} ${Math.round(100 * ws[i] / sum)}%`).join(", ");
+}
+// How the overall scenario `sc` ranks `who` (builds, champions) across them.
+function overallFact(who, sc) {
+  const weights = overallWeights(sc);
+  const mean = weights ? `weighted geometric mean of kill times (${weights})` : "geometric mean of kill times";
+  return `Ranked on every target at once, by the ${mean}, ${who} that kill all of them first`;
+}
 
 async function loadScenario() {
   if (!bstate.champion) {
@@ -286,7 +299,7 @@ async function loadScenario() {
   scenarioFacts([
     `Level ${sc.level} (Q${rk.Q}/W${rk.W}/E${rk.E}/R${rk.R})`,
     ...targetFacts(sc),
-    sc.overall && overallFact("builds"),
+    sc.overall && overallFact("builds", sc),
     fightLimitNote(sc),
     sc.budget && `${fmtInt(sc.budget)}g budget`,
     `${fmtInt(d.buildsEvaluated)} builds ranked`,
@@ -323,7 +336,7 @@ async function showPending(req) {
 // A kill time is the cell's `ttkExp` wherever the tab shows one: the fight's
 // own time, or for a build with an execute the blend the engine ranks it by.
 const KILL_TIME_TITLE = "Ranking metric. A build that relies on an execute gets the average of its kill time with the execute and without it: expected-value crit always lands in the execute window, but real crit only would some of the time, so the two are weighted by that probability";
-const MEAN_TITLE = "Ranking metric: the geometric mean of the kill times against every target, so each target counts equally in percentage terms. Builds that kill every target rank above builds that leave one standing; a target a build can't kill counts as the time its average damage would have needed.";
+const MEAN_TITLE = "Ranking metric: the geometric mean of the kill times against every target, each weighted by the share of damage that goes to that kind of enemy. It reads the times in percentage terms, so a long fight counts for no more than a short one. Builds that kill every target rank above builds that leave one standing; a target a build can't kill counts as the time its average damage would have needed.";
 // A dummy's stats, as a scenario's line, the column headings' notes and the
 // breakdown give them. Its bonus health is the share of its HP that comes from
 // items and runes, which Giant Slayer reads (builds.py targetBonusHp).
@@ -642,7 +655,7 @@ function openBoardChampion(slug) {
 }
 
 const BOARD_TIME_TITLE = "Ranking metric: the kill time of the champion's best build against this target. A champion that can't kill the target within the time limit ranks below every one that does, most damage first.";
-const BOARD_MEAN_TITLE = "Ranking metric: the geometric mean of the best build's kill times against every target, so each target counts equally in percentage terms. Champions that kill every target rank above those that leave one standing.";
+const BOARD_MEAN_TITLE = "Ranking metric: the geometric mean of the best build's kill times against every target, each weighted by the share of damage that goes to that kind of enemy. It reads the times in percentage terms, so a long fight counts for no more than a short one. Champions that kill every target rank above those that leave one standing.";
 const INSTANT_TITLE = "Dead at 0.00s: this kit lands its whole opening combo in the fight's first instant, with no cast or travel time between the hits. The time — and an overall mean built on it — says more about the kit than about the champion.";
 
 // Whether any of the row's fights ends the instant it starts.
@@ -804,7 +817,7 @@ function renderLeaderboard() {
     scenarioFacts([
       `Level ${sc.level}`,
       ...targetFacts(sc),
-      sc.overall ? overallFact("champions") : "Ranked by kill time",
+      sc.overall ? overallFact("champions", sc) : "Ranked by kill time",
       fightLimitNote(sc),
       "Each champion with the best build of its own ranking",
       `Items patch ${bstate.meta.itemsPatch}`,

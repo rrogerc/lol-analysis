@@ -104,6 +104,11 @@ struct Combo<'r> {
     tb: [(f64, f64, f64); MAX_T],
     o_max: f64,
     o_g: f64,
+    /// what the overall bound allows the weighted logs of the kill times to
+    /// sum to, and per target what the targets after it use up at their
+    /// fastest (both only read while `o_max` is 0)
+    o_room: f64,
+    rem: [f64; MAX_T],
     check_boots: bool,
     shared_fx: bool,
 }
@@ -126,11 +131,16 @@ struct Block<'a> {
     /// Stormsurge's rolling damage window, lent to every fight of the block
     /// so the buffer is grown at most once for the whole task
     dmg_log: Vec<(f64, f64)>,
-    /// `o_g.powf(n_t)`, keyed on `o_g`'s bits — the same libm call on the
-    /// same operand returns the same double
-    pow_bits: u64,
-    pow_val: f64,
-    pow_seen: bool,
+    /// `weight_sum * o_g.ln()`, keyed on `o_g`'s bits, and per target
+    /// `weight * ln` of its fastest-kill bound, keyed on the bound's: the
+    /// parent moves them a few thousand times a run, not once per
+    /// combination
+    room_bits: u64,
+    room_val: f64,
+    room_seen: bool,
+    floor_bits: [u64; MAX_T],
+    floor_val: [f64; MAX_T],
+    floor_seen: [bool; MAX_T],
 }
 
 impl Block<'_> {
@@ -147,16 +157,29 @@ impl Block<'_> {
         f64::from_bits(self.read_bits(i))
     }
 
-    /// `o_g.powf(n_t as f64)`, recomputed only when `o_g` moves.
+    /// `weight_sum * o_g.ln()`, recomputed only when `o_g` moves.
     #[inline]
-    fn pow_n(&mut self, o_g: f64, n_t: usize) -> f64 {
+    fn ln_room(&mut self, o_g: f64) -> f64 {
         let bits = o_g.to_bits();
-        if !self.pow_seen || bits != self.pow_bits {
-            self.pow_val = o_g.powf(n_t as f64);
-            self.pow_bits = bits;
-            self.pow_seen = true;
+        if !self.room_seen || bits != self.room_bits {
+            self.room_val = self.ctx.weight_sum * o_g.ln();
+            self.room_bits = bits;
+            self.room_seen = true;
         }
-        self.pow_val
+        self.room_val
+    }
+
+    /// `weights[i] * bound.ln()` for target i's fastest-kill bound,
+    /// recomputed only when the bound moves (-inf while it is unknown).
+    #[inline]
+    fn ln_floor(&mut self, i: usize, bound: f64) -> f64 {
+        let bits = bound.to_bits();
+        if !self.floor_seen[i] || bits != self.floor_bits[i] {
+            self.floor_val[i] = self.ctx.weights[i] * bound.ln();
+            self.floor_bits[i] = bits;
+            self.floor_seen[i] = true;
+        }
+        self.floor_val[i]
     }
 
     /// One item combination: its boots classes against every target.
@@ -178,7 +201,7 @@ impl Block<'_> {
         let n_t = self.n_t;
         // the bounds, once per item combination
         let mut c = Combo { rest, tb: [(0.0, 0.0, 0.0); MAX_T], o_max: INF, o_g: INF,
-                            check_boots, shared_fx };
+                            o_room: INF, rem: [0.0; MAX_T], check_boots, shared_fx };
         // the rest's effects, merged at most once for the whole combination
         let mut rest_fx: Option<Fx> = None;
         for i in 0..n_t {
@@ -205,6 +228,18 @@ impl Block<'_> {
                 self.o_place = ctx.place_raw(&oids[..n_o]);
                 self.o_bits = bits;
                 self.o_seen = true;
+            }
+            if c.o_max == 0.0 {
+                // every target has to die, so the weighted geometric mean
+                // of the kill times bounds each fight. In logs: the weighted
+                // times may sum to `o_room`, and the targets after i take
+                // `rem[i]` of it however fast they die
+                c.o_room = self.ln_room(c.o_g);
+                let mut rem = 0.0;
+                for i in (0..n_t).rev() {
+                    c.rem[i] = rem;
+                    rem += self.ln_floor(i, c.tb[i].2);
+                }
             }
         }
         match only {
@@ -270,7 +305,8 @@ impl Block<'_> {
             .map_err(PyValueError::new_err)?;
         // `rs` is the caller's scratch buffer: every slot below `n_t` is
         // written before it is read, so nothing carries over between classes
-        let (mut unkilled, mut prod) = (0i64, 1.0f64);
+        // `spent`: the weighted logs of the kill times fought so far
+        let (mut unkilled, mut spent) = (0i64, 0.0f64);
         // once the build can no longer make the overall list, each fight
         // only has its own target's list to make
         let mut out_of_overall = !self.has_overall;
@@ -297,14 +333,12 @@ impl Block<'_> {
             if out_of_overall {
                 stop = tb[i].0 * PRUNE_SLACK;
             } else if o_max == 0.0 {
-                // every target has to die: the geometric mean of the kill
-                // times bounds this fight
-                let mut rem = prod;
-                for j in i + 1..n_t {
-                    rem *= tb[j].2;
-                }
-                if rem > 0.0 {
-                    stop = pymax(tb[i].0, self.pow_n(o_g, n_t) / rem) * PRUNE_SLACK;
+                // every target has to die: what the weighted mean has left
+                // for this fight (all of it while a later target's fastest
+                // kill is unknown, or an earlier one died at once)
+                let room = (c.o_room - spent - c.rem[i]) / ctx.weights[i];
+                if !room.is_nan() {
+                    stop = pymax(tb[i].0, room.exp()) * PRUNE_SLACK;
                 }
             }
             let r = sim.fight(tg, Opts { use_ult: ctx.use_ult, prestacked: ctx.prestacked,
@@ -320,7 +354,9 @@ impl Block<'_> {
                     if f.ttk.is_none() {
                         unkilled += 1;
                     }
-                    prod *= kill_time(f, tg.duration).unwrap_or(0.0);
+                    if !out_of_overall && o_max == 0.0 && i + 1 < n_t {
+                        spent += ctx.weights[i] * kill_time(f, tg.duration).unwrap_or(0.0).ln();
+                    }
                 }
             }
             rs[i] = r;
@@ -348,7 +384,7 @@ impl Block<'_> {
             keep_best(&mut self.out[i], ctx.keep);
         }
         if self.has_overall && !out_of_overall {
-            let key = overall_key(&rs[..n_t], &ctx.targets);
+            let key = overall_key(&rs[..n_t], &ctx.targets, &ctx.weights);
             let lead = (key[0], key[1]);
             // all of them, only those that still beat the tie-break, or none
             let (all, filtered) = if lead < (o_max, o_g) {
@@ -410,6 +446,9 @@ pub struct Ctx {
     caps: Vec<i64>,
     targets: Vec<Target>,
     target_keys: Vec<String>,
+    /// what each target counts for on the overall list, and their sum
+    weights: Vec<f64>,
+    weight_sum: f64,
     overall: Option<String>,
     keep: usize,
     budget: Option<i64>,
@@ -437,7 +476,7 @@ fn rank_key(r: &FightResult) -> [f64; 3] {
     }
 }
 
-fn overall_key(rs: &[Option<FightResult>], targets: &[Target]) -> [f64; 3] {
+fn overall_key(rs: &[Option<FightResult>], targets: &[Target], weights: &[f64]) -> [f64; 3] {
     let mut unkilled = 0usize;
     for r in rs {
         if r.as_ref().expect("all fought").ttk.is_none() {
@@ -460,7 +499,7 @@ fn overall_key(rs: &[Option<FightResult>], targets: &[Target]) -> [f64; 3] {
         let r = rs[k].as_ref().expect("all fought");
         effs[k] = if r.ttk.is_some() { r.ttk_eff.unwrap() } else { times[k] };
     }
-    [unkilled, geo_mean(&times[..m]), geo_mean(&effs[..m])]
+    [unkilled, geo_mean(&times[..m], &weights[..m]), geo_mean(&effs[..m], &weights[..m])]
 }
 
 fn cmp_rows(a: &Row, b: &Row) -> std::cmp::Ordering {
@@ -647,10 +686,18 @@ impl Ctx {
         }
         let mut tg = Vec::new();
         let mut keys = Vec::new();
+        let mut weights = Vec::new();
         for t in targets.try_iter()? {
             let t = t?;
             let tup = t.cast::<PyTuple>()?;
             keys.push(tup.get_item(0)?.extract::<String>()?);
+            // what the target counts for on the overall list: the seventh
+            // field, 1 for a caller that ranks its targets level
+            let w: f64 = if tup.len() > 6 { tup.get_item(6)?.extract()? } else { 1.0 };
+            if !(w > 0.0 && w.is_finite()) {
+                return Err(PyValueError::new_err("a target's weight must be positive"));
+            }
+            weights.push(w);
             tg.push(Target {
                 hp: tup.get_item(1)?.extract()?,
                 armor: tup.get_item(2)?.extract()?,
@@ -781,6 +828,8 @@ impl Ctx {
             caps: cap_list,
             targets: tg,
             target_keys: keys,
+            weight_sum: crate::fsum::fsum(weights.iter().copied()),
+            weights,
             overall,
             keep,
             budget,
@@ -812,9 +861,12 @@ impl Ctx {
             o_place: Place::EMPTY,
             o_seen: false,
             dmg_log: Vec::new(),
-            pow_bits: 0,
-            pow_val: 0.0,
-            pow_seen: false,
+            room_bits: 0,
+            room_val: 0.0,
+            room_seen: false,
+            floor_bits: [0; MAX_T],
+            floor_val: [0.0; MAX_T],
+            floor_seen: [false; MAX_T],
         };
         // one fight buffer for the whole task, refilled per boots class
         let mut rs: [Option<FightResult>; MAX_T] = std::array::from_fn(|_| None);

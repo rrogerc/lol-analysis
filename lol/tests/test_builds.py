@@ -1821,7 +1821,20 @@ class TestScenarioCache(unittest.TestCase):
                 self.assertTrue(a <= b <= c, (squishy, bruiser, tank))
         self.assertEqual(builds.target_at("tank", 5),
                          dict(targetHp=TANK_FULL[0], armor=TANK_FULL[1],
-                              mr=TANK_FULL[2], targetBonusHp=TANK_FULL[3]))
+                              mr=TANK_FULL[2], targetBonusHp=TANK_FULL[3],
+                              weight=0.10))
+        # and what each dummy counts for in an overall ranking: the share
+        # of a player's damage that goes to its class, measured too, and
+        # one set for every size. The three split the whole, the squishy
+        # takes the most and the tank a tenth
+        self.assertEqual(builds.TARGET_WEIGHTS,
+                         {"squishy": 0.53, "bruiser": 0.37, "tank": 0.10})
+        self.assertEqual(list(builds.TARGET_WEIGHTS), list(builds.TARGET_STATS))
+        self.assertAlmostEqual(sum(builds.TARGET_WEIGHTS.values()), 1.0)
+        for tier in builds.tiers():
+            self.assertEqual({t: builds.SCENARIOS[f"{tier}-{t}"]["weight"]
+                              for t in builds.TARGET_STATS},
+                             builds.TARGET_WEIGHTS, tier)
         # every size is the same four fights at its own level against its
         # own dummies; only the full build leaves its slots to the default
         self.assertEqual({tier: builds.tier_slots(tier) - 1 for tier in builds.tiers()},
@@ -2122,15 +2135,20 @@ class TestScenarioCache(unittest.TestCase):
                 self.assertCountEqual(r["buyOrder"], r["items"][1:])
                 self.assertNotEqual(r["buyOrder"][0], "Muramana")  # Tear first
                 # no allowed order does better along the way: each stage's
-                # kill time (the cell's own target, or the geometric mean
-                # over all three for overall) times the next item's gold
+                # kill time (the cell's own target, or for overall the
+                # weighted mean over all three) times the next item's gold
                 ids = [ids_of[n] for n in r["items"]]
                 stages = builds.stage_times(champ, kit, pool, effects, ids, targets)
                 self.assertEqual(len(stages), 2 ** n_items - 1)  # every partial build
                 for ts in stages.values():  # each stage fights its own enemies
                     self.assertLess(ts[squishy], ts[tank])
                 if d["scenario"].get("overall"):
-                    own = lambda ts: math.prod(ts.values()) ** (1 / len(ts))
+                    def own(ts):
+                        ws = [builds.TARGET_WEIGHTS[targets[k]["target"]]
+                              for k in ts]
+                        return math.exp(sum(w * math.log(t)
+                                            for w, t in zip(ws, ts.values()))
+                                        / sum(ws))
                 else:
                     own = lambda ts: ts[key]
 
@@ -2288,6 +2306,38 @@ class TestOverallRanking(unittest.TestCase):
         nothing = {"a": f(2.0), "b": f(None, hp_left=3800.0, dps=0.0)}
         self.assertGreater(builds.overall_key(nothing, T), k_fails)
 
+    def test_overall_key_weighs_each_target_by_its_share(self):
+        f = self.fight
+        # a counts three times what b does: (2 * 2 * 2 * 8) ** (1 / 4)
+        T = {"a": {"duration": 8, "weight": 0.75},
+             "b": {"duration": 12, "weight": 0.25}}
+        both = {"a": f(2.0), "b": f(8.0)}
+        self.assertAlmostEqual(builds.overall_key(both, T)[1], 64 ** 0.25)
+        # 10% slower on the light target buys 3.2% on the heavy one, level
+        # pegging; an even trade of percentages now favours the heavy side
+        level = {"a": f(2.0 / 1.1 ** (1 / 3)), "b": f(8.0 * 1.1)}
+        self.assertAlmostEqual(builds.overall_key(level, T)[1], 64 ** 0.25)
+        heavy = {"a": f(2.0 / 1.1), "b": f(8.0 * 1.1)}
+        light = {"a": f(2.0 * 1.1), "b": f(8.0 / 1.1)}
+        self.assertLess(builds.overall_key(heavy, T), builds.overall_key(both, T))
+        self.assertGreater(builds.overall_key(light, T), builds.overall_key(both, T))
+        # the weights' proportions are all that count, the tie-break is
+        # weighted the same way, and a target left standing still comes first
+        scaled = {k: dict(t, weight=t["weight"] * 40) for k, t in T.items()}
+        self.assertAlmostEqual(builds.overall_key(both, scaled)[1], 64 ** 0.25)
+        spare = {"a": f(2.0, eff=1.0), "b": f(8.0, eff=8.0)}
+        self.assertAlmostEqual(builds.overall_key(spare, T)[2], 8 ** 0.25)
+        fails = {"a": f(0.1), "b": f(None, hp_left=100.0)}
+        self.assertGreater(builds.overall_key(fails, T), builds.overall_key(light, T))
+        # targets that carry no weight count alike, as they always did
+        plain = {k: {"duration": t["duration"]} for k, t in T.items()}
+        self.assertEqual(builds.overall_key(both, plain),
+                         builds.overall_key(both, {k: dict(t, weight=1.0)
+                                                   for k, t in plain.items()}))
+        self.assertAlmostEqual(builds.overall_key(both, plain)[1], 4.0)
+        self.assertEqual(builds.target_weights(T), [0.75, 0.25])
+        self.assertEqual(builds.target_weights(plain), [1.0, 1.0])
+
     def test_tier_pass_agrees_with_single_target_passes(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
@@ -2337,7 +2387,11 @@ class TestOverallRanking(unittest.TestCase):
         self.assertTrue(rows)
         # the tiny pool fits in one cell, so every list holds every build
         self.assertEqual(len(rows), len(outs[targets[0]]["rows"]))
-        geo = lambda xs: math.prod(xs) ** (1 / len(xs))
+        # the mean is the tier's weighted one: each target for its share
+        weights = [builds.SCENARIOS[k]["weight"] for k in targets]
+        self.assertEqual([t["weight"] for t in ov["scenario"]["targets"]], weights)
+        geo = lambda xs: math.exp(sum(w * math.log(x) for w, x in zip(weights, xs))
+                                  / sum(weights))
         order = [(-r["kills"], r["mean"]) for r in rows]
         self.assertEqual(order, sorted(order))
         for r in rows:
@@ -2588,6 +2642,28 @@ class TestEnumeratorPruning(unittest.TestCase):
         with mock.patch.object(builds, "FORK_ABOVE", 0):
             lists, count = self.enum(workers=3)
         self.assertSameRanking(lists, count)
+
+    def test_overall_list_is_ranked_by_the_weighted_key(self):
+        # the engine's order is overall_key's, target weights included: the
+        # tier's targets count for different shares, and ranking them level
+        # would put the builds in another order
+        self.assertEqual(len(set(builds.target_weights(self.targets))), 3)
+        lists, _ = self.enum(keep=10_000)
+        rows = lists[self.overall]
+        keys = [builds.overall_key(rs, self.targets) for _, _, rs in rows]
+        self.assertEqual(keys, sorted(keys))
+        level = {k: {x: v for x, v in t.items() if x != "weight"}
+                 for k, t in self.targets.items()}
+        flat = [builds.overall_key(rs, level) for _, _, rs in rows]
+        self.assertNotEqual(flat, sorted(flat))
+        # and a pass told to rank them level does
+        plain, _ = builds.enumerate_builds(
+            self.champ, self.pool, self.effects, self.kit, 16, self.ranks,
+            level, candidates=self.tiny, overall=self.overall, keep=10_000)
+        flat = [builds.overall_key(rs, level) for _, _, rs in plain[self.overall]]
+        self.assertEqual(flat, sorted(flat))
+        self.assertNotEqual([ids for ids, _, _ in plain[self.overall]],
+                            [ids for ids, _, _ in rows])
 
     def test_a_seven_slot_pass_is_pruned_as_exactly(self):
         # one slot more than any tier ships (`builds optimize --slots 7`):

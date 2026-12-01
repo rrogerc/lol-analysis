@@ -144,8 +144,42 @@ pub fn fsum<I: IntoIterator<Item = f64>>(iter: I) -> f64 {
     hi
 }
 
-/// `math.exp(math.fsum(math.log(max(x, 1e-9)) for x in xs) / len(xs))`
-pub fn geo_mean(xs: &[f64]) -> f64 {
-    let s = fsum(xs.iter().map(|&x| (if x < 1e-9 { 1e-9 } else { x }).ln()));
-    (s / xs.len() as f64).exp()
+/// `math.exp(math.fsum(w * math.log(max(x, 1e-9)) for x, w in zip(xs, ws))
+/// / math.fsum(ws))`: the geometric mean of `xs`, each counted `ws` times
+/// over. Weights of 1 give the plain mean, bit for bit (`1.0 * y` is `y`,
+/// and the sum of n ones is n).
+pub fn geo_mean(xs: &[f64], ws: &[f64]) -> f64 {
+    let s = fsum(xs.iter().zip(ws).map(|(&x, &w)| w * (if x < 1e-9 { 1e-9 } else { x }).ln()));
+    (s / fsum(ws.iter().copied())).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mean as it stood before it took weights: the bits the golden
+    /// enumerations were ranked by.
+    fn plain(xs: &[f64]) -> f64 {
+        let s = fsum(xs.iter().map(|&x| (if x < 1e-9 { 1e-9 } else { x }).ln()));
+        (s / xs.len() as f64).exp()
+    }
+
+    #[test]
+    fn weights_of_one_give_the_plain_mean_bit_for_bit() {
+        let cases: [&[f64]; 4] =
+            [&[1.01, 2.01, 4.02], &[0.0, 4.49, 7.69], &[0.25, 1.2, 1.94, 133.7], &[3.3]];
+        for xs in cases {
+            let ones = vec![1.0; xs.len()];
+            assert_eq!(geo_mean(xs, &ones).to_bits(), plain(xs).to_bits());
+        }
+    }
+
+    #[test]
+    fn a_weight_counts_its_value_that_many_times_over() {
+        // 2 three times and 8 once: (2 * 2 * 2 * 8) ^ (1 / 4)
+        let got = geo_mean(&[2.0, 8.0], &[3.0, 1.0]);
+        assert!((got - 64f64.powf(0.25)).abs() < 1e-12);
+        // only the weights' proportions matter
+        assert!((got - geo_mean(&[2.0, 8.0], &[0.75, 0.25])).abs() < 1e-12);
+    }
 }

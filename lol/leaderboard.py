@@ -28,10 +28,11 @@ def rank_key(row, scenario):
     table shows (a cell keeps them rounded). Against one target: the kill
     time, and for a champion that never kills it the most damage, as
     builds.rank_key orders builds. Overall: champions that kill every target
-    before those that leave one standing, then the geometric mean of the kill
-    times, as builds.overall_key does. What orders one champion's builds
-    inside an attack tick (the interpolated time: damage to spare) is left
-    out: across champions an equal time is an equal result."""
+    before those that leave one standing, then the weighted geometric mean
+    of the kill times, as builds.overall_key does. What orders one
+    champion's builds inside an attack tick (the interpolated time: damage
+    to spare) is left out: across champions an equal time is an equal
+    result."""
     if scenario.get("overall"):
         unkilled = len(row["vs"]) - row["kills"]
         return (unkilled, row["mean"] if row["mean"] is not None else INF)

@@ -632,6 +632,17 @@ async function checkBuildsLeaderboard() {
     "Ranked on every target at once, by the geometric mean of kill times, champions that kill all of them first",
     "Fights run to the kill, 2 min at most",
   ]);
+  // targets that count for different shares of the mean say so, as shares
+  // of the whole whatever scale the weights are on
+  const weighted = [0.55, 0.35, 0.1].map((weight, i) => ({ ...targets[i], weight }));
+  assert.equal(context.overallFact("builds", { targets: weighted }),
+    "Ranked on every target at once, by the weighted geometric mean of kill times (squishy 55%, bruiser 35%, tank 10%), builds that kill all of them first");
+  assert.equal(context.overallWeights({ targets: weighted.map(t => ({ ...t, weight: t.weight * 20 })) }),
+    "squishy 55%, bruiser 35%, tank 10%");
+  assert.equal(context.overallWeights({ targets: targets.map(t => ({ ...t, weight: 2 })) }), "");
+  show({ ...overall, scenario: { ...overall.scenario, targets: weighted } });
+  assert.equal(facts()[4],
+    "Ranked on every target at once, by the weighted geometric mean of kill times (squishy 55%, bruiser 35%, tank 10%), champions that kill all of them first");
   bstate.scenario = "full-squishy";
 
   show(squishy, { search: " LEE" });
