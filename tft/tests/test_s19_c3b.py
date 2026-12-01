@@ -140,25 +140,25 @@ class TestKaisa(unittest.TestCase):
 class TestMalzahar(unittest.TestCase):
 
     def test_beam_and_explosions_are_the_two_star_numbers(self):
-        # MagicDamageCalc1 390 over 2 s in quarter-second hits: 8 of 390 / 8;
+        # MagicDamageCalc1 415 over 2 s in quarter-second hits: 8 of 415 / 8;
         # MagicDamageCalc2 54 per explosion, 4 of them
         _, res = run("malzahar", fx=FULL, dummy=uniform_board(), duration=3.0, pressure=False)
         beam = hits(res, "beam", 0)
         self.assertEqual(len(beam), 8)
         for e in beam:
-            self.assertAlmostEqual(e[2], 390 / 8)
+            self.assertAlmostEqual(e[2], 415 / 8)
         self.assertEqual([e[2] for e in hits(res, "explosions", 0)], [54.0] * 4)
 
     def test_each_explosion_shreds_before_it_hits(self):
-        # 50 magic resist; the first beam hit lands before any explosion: 48.75 * 100 / 150.
+        # 50 magic resist; the first beam hit lands before any explosion: 51.875 * 100 / 150.
         # The first explosion shreds 30% first, to 35: 54 * 100 / 135; so is every beam
-        # hit after it: 48.75 * 100 / 135
+        # hit after it: 51.875 * 100 / 135
         _, res = run("malzahar", fx=FULL, dummy=uniform_board(mr=50.0), duration=3.0, pressure=False)
         beam = hits(res, "beam", 0)
-        self.assertAlmostEqual(beam[0][2], 390 / 8 * 100 / 150)
+        self.assertAlmostEqual(beam[0][2], 415 / 8 * 100 / 150)
         self.assertAlmostEqual(hits(res, "explosions", 0)[0][2], 54 * 100 / 135)
         for e in beam[1:]:
-            self.assertAlmostEqual(e[2], 390 / 8 * 100 / 135)
+            self.assertAlmostEqual(e[2], 415 / 8 * 100 / 135)
 
     def test_four_explosions_over_the_beam_in_a_one_hex_area(self):
         # the cast lands at 0.25; the beam runs 2 s, exploding at the end of each quarter

@@ -34,6 +34,10 @@ from web import server
 
 CHECK_DRIVERS_MODELED = tft.check_drivers_modeled
 ARCHIVED = tft.load_snapshot(19, "19.1")
+# The scheduled refresh rewrites the archived snapshot with every PBE build,
+# so the tests name builds relative to the one it holds.
+ARCHIVED_RELEASE = ARCHIVED.raw["_metadata"]["release"]
+ARCHIVED_BUILD = tft.lookup_release(ARCHIVED.raw)[1]
 SET18 = tft.load_snapshot(18, "18.1d")
 
 # The launch article: plain bullets that describe the set, and an arrow line
@@ -53,6 +57,11 @@ def hotfix_html(*bullets):
     """The launch article with one dated update (so patch 19.1b)."""
     items = "".join(f"<li>{b}</li>" for b in bullets)
     return LAUNCH_HTML + f"<h2>Mid-Patch Updates</h2><h3>December 4th</h3><h4>Champions</h4><ul>{items}</ul>"
+
+
+def release(build, patch="19.1"):
+    """The release string of a PBE build of that patch."""
+    return f"rls-{patch}.0.{build}.Set19.Shipping.pbe"
 
 
 def unit_raw(raw, api):
@@ -151,7 +160,7 @@ class TestPbeFetch(PipelineBase):
                          [tft.METATFT_URL.format(set=19), tft.CDRAGON_PBE_TFT])     # PBE's own export
         self.assertEqual(meta["sources"]["bins"]["url"], tft.CDRAGON_PBE_BIN)
         self.assertIn("missing", meta["sources"]["bins"])
-        self.assertEqual(meta["metatft"]["release"], "rls-19.1.0.6045507.Set19.Shipping.pbe")
+        self.assertEqual(meta["metatft"]["release"], ARCHIVED_RELEASE)
         self.assertEqual(tft.snapshot_status(snap), {"set": 19, "patch": "19.1", "pbe": True, "unverified": True,
                                                      "setStart": False, "release": meta["metatft"]["release"]})
         self.assertEqual(len(snap.units), 94)
@@ -163,7 +172,7 @@ class TestPbeFetch(PipelineBase):
 
     def test_the_release_names_the_patch_and_a_request_must_match_it(self):
         raw = copy.deepcopy(self.raw)
-        raw["_metadata"]["release"] = "rls-19.2.0.6100000.Set19.Shipping.pbe"
+        raw["_metadata"]["release"] = release(ARCHIVED_BUILD + 50000, "19.2")
         snap = self.refresh(raw)
         self.assertEqual((snap.patch, self.published), ("19.2", ["19.2"]))
         # an automatic run carries the previous snapshot's hand corrections forward
@@ -189,14 +198,17 @@ class TestPbeFetch(PipelineBase):
             tft.cmd_fetch(SimpleNamespace(set=19, patch=None, force=True))
 
     def test_lookup_release(self):
-        self.assertEqual(tft.lookup_release(self.raw), ("19.1", 6045507))
+        self.assertEqual(tft.lookup_release({"_metadata": {"release": "rls-19.1.0.6045507.Set19.Shipping.pbe"}}),
+                         ("19.1", 6045507))
+        self.assertEqual(tft.lookup_release(self.raw), ("19.1", ARCHIVED_BUILD))
+        self.assertEqual(ARCHIVED_RELEASE, release(ARCHIVED_BUILD))
         self.assertEqual(tft.lookup_release({"_metadata": {"patch": "pbe"}}), (None, None))
 
 
 class TestPbePublication(PipelineBase):
     def changed_build(self):
         raw = copy.deepcopy(self.raw)
-        raw["_metadata"]["release"] = "rls-19.1.0.6050000.Set19.Shipping.pbe"
+        raw["_metadata"]["release"] = release(ARCHIVED_BUILD + 1000)
         unit_raw(raw, "DA_Ashe19")["stats"]["hp"] = 600
         set_row(raw, "DA_Ashe19", "ArrowDamageAD", [38, 57, 85, 135])
         unit_raw(raw, "DA_Ashe19")["ability"]["desc"] += " Now with more arrows."
@@ -211,7 +223,7 @@ class TestPbePublication(PipelineBase):
         self.assertFalse(os.path.exists(os.path.join(snap.dir, "audit.json")))
         record = snap.meta["dataChanges"][-1]
         self.assertEqual((record["from"]["release"], record["to"]["release"]),
-                         ("rls-19.1.0.6045507.Set19.Shipping.pbe", "rls-19.1.0.6050000.Set19.Shipping.pbe"))
+                         (ARCHIVED_RELEASE, release(ARCHIVED_BUILD + 1000)))
         units = {u["api"]: {c["field"]: c for c in u["changes"]} for u in record["units"]["changed"]}
         self.assertEqual(set(units), {"DA_Ashe19", "DA_Locke19"})
         self.assertEqual((units["DA_Ashe19"]["stats.hp"]["old"], units["DA_Ashe19"]["stats.hp"]["new"]), (550, 600))
@@ -236,9 +248,9 @@ class TestPbePublication(PipelineBase):
 
     def test_an_older_build_is_not_published(self):
         raw = copy.deepcopy(self.raw)
-        raw["_metadata"]["release"] = "rls-19.1.0.6000000.Set19.Shipping.pbe"
+        raw["_metadata"]["release"] = release(ARCHIVED_BUILD - 1000)
         before = self.files(self.active)
-        with self.assertRaisesRegex(ReviewRequired, "older build 6000000 of 19.1; keeping build 6045507"):
+        with self.assertRaisesRegex(ReviewRequired, f"older build {ARCHIVED_BUILD - 1000} of 19.1; keeping build {ARCHIVED_BUILD}"):
             self.refresh(raw)
         self.assertEqual((self.files(self.active), self.published), (before, []))
 
@@ -355,7 +367,7 @@ class TestLaunch(PipelineBase):
         self.assertEqual(tft.snapshot_status(snap)["unverified"], False)
         self.assertEqual(meta["sources"]["patchNotes"], tft.PATCH_NOTES_URL.format(slug="19-1"))
         self.assertEqual(audit["checks"], [])
-        self.assertEqual(audit["setStart"]["baselineRelease"], "rls-19.1.0.6045507.Set19.Shipping.pbe")
+        self.assertEqual(audit["setStart"]["baselineRelease"], ARCHIVED_RELEASE)
         self.assertEqual(audit["automatic"]["policy"], "set-start")
         self.assertEqual([u["api"] for u in audit["automatic"]["unreviewedLookupChanges"]["units"]["changed"]],
                          ["DA_Annie19"])
@@ -602,7 +614,7 @@ class TestIconsAndMeta(unittest.TestCase):
             meta = tft.api_meta(ARCHIVED)
         self.assertEqual((meta["set"], meta["patch"], meta["pbe"], meta["unverified"], meta["setStart"]),
                          (19, "19.1", True, True, False))
-        self.assertEqual(meta["release"], "rls-19.1.0.6045507.Set19.Shipping.pbe")
+        self.assertEqual(meta["release"], ARCHIVED_RELEASE)
         self.assertTrue(all(u["icon"].startswith("https://cdn.metatft.com/") for u in meta["units"]))
         self.assertTrue(all(t["icon"].startswith("https://cdn.metatft.com/") for t in meta["traits"]))
         self.assertEqual(set(meta["itemIcons"]), {i["api"] for i in meta["items"]})

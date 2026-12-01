@@ -106,9 +106,9 @@ class TestRakan19(unittest.TestCase):
     # 2 stars: base attack damage 65 x 1.5 = 97.5, 55 mana, two clones at 30%
 
     def test_feathers_from_him_and_his_clones_by_hand(self):
-        # MagicDamageCalc1 190 at 2 stars through 50 magic resist. Each Rakan
+        # MagicDamageCalc1 210 at 2 stars through 50 magic resist. Each Rakan
         # flings NumFeathers 8 within 1 hex of the target (slots 0 and 1 in
-        # the clump): 4 each. Each of the 2 clones does the same at 30%: 57.
+        # the clump): 4 each. Each of the 2 clones does the same at 30%: 63.
         _, res = run("Rakan", fx=[{"startingMana": 100}], dummy=uniform_board(mr=50.0),
                      duration=0.5, pressure=False)
         feathers = by_slot(events(res, "damage", "feathers"))
@@ -116,12 +116,12 @@ class TestRakan19(unittest.TestCase):
         self.assertEqual({s: len(a) for s, a in feathers.items()}, {0: 4, 1: 4})
         self.assertEqual({s: len(a) for s, a in clones.items()}, {0: 8, 1: 8})
         for slot in (0, 1):
-            self.assertAlmostEqual(sum(feathers[slot]), 4 * 190 * 100 / 150)    # 506.67
-            self.assertAlmostEqual(sum(clones[slot]), 8 * 57 * 100 / 150)       # 304
+            self.assertAlmostEqual(sum(feathers[slot]), 4 * 210 * 100 / 150)    # 560
+            self.assertAlmostEqual(sum(clones[slot]), 8 * 63 * 100 / 150)       # 336
 
     def test_feathers_reach_one_hex_and_the_knockup_two(self):
         # 1 hex from slot 0: {0, 1} clumped, {0} spread. The 2-hex knock-up
-        # (KnockupDuration 0.5) lifts {0, 1, 2, 4} clumped, {0, 1} spread.
+        # (KnockupDuration 0.75) lifts {0, 1, 2, 4} clumped, {0, 1} spread.
         for geometry, slots, lifted in (("clump", {0, 1}, 4), ("spread", {0}, 2)):
             with self.subTest(geometry=geometry):
                 _, res = run("Rakan", fx=[{"startingMana": 100}], geometry=geometry,
@@ -130,7 +130,7 @@ class TestRakan19(unittest.TestCase):
                 self.assertEqual({e[3] for e in events(res, "damage", "clone feathers")}, slots)
                 self.assertEqual(len(events(res, "damage", "feathers")), 8)
                 self.assertEqual(len(events(res, "damage", "clone feathers")), 16)
-                self.assertEqual(res["ccTime"], lifted * 0.5)
+                self.assertEqual(res["ccTime"], lifted * 0.75)
 
     def test_each_attack_brings_one_from_each_clone(self):
         # 97.5 x 1.1 = 107.25 for him, 30% of that for each clone: 32.175
@@ -162,7 +162,7 @@ class TestRakan19(unittest.TestCase):
         cast = events(res, "damage", "clone feathers")
         self.assertEqual([round(e[0], 6) for e in cast], [6.5] * 8)
         self.assertEqual({e[3] for e in cast}, {0, 1})
-        self.assertAlmostEqual(cast[0][2], 190 * 0.3 * 100 / 210)
+        self.assertAlmostEqual(cast[0][2], 210 * 0.3 * 100 / 210)
 
     def test_the_trait_rows_are_his(self):
         rows = kit("Rakan", 2)["rows"]
@@ -178,19 +178,19 @@ class TestSmeech19(unittest.TestCase):
         # Attacks at 0, 1.11, 2.22 and 3.33 before the cast at 4: 4 x 2.5
         # Beats (the mean of BeatGainMin 1 and BeatGainMax 4) = 10. Each of
         # MaxStrikes 4 strikes deals PhysicalDamageCalc3 325 + 10 x
-        # PhysicalDamageCalc2 18 = 505, through 50 armor.
+        # PhysicalDamageCalc2 15 = 475, through 50 armor.
         _, res = run("Smeech", dummy=uniform_board(armor=50.0), duration=4.5, pressure=False)
         self.assertEqual(res["castTimes"], [4.0])
         strikes = events(res, "damage", "strikes")
         self.assertEqual([e[3] for e in strikes], [0, 0, 0, 0])
         for hit in strikes:
-            self.assertAlmostEqual(hit[2], 505 * 100 / 150)
-        # PhysicalDamageCalc1 150 within 2 hexes; ShieldCalc1 375 for him
+            self.assertAlmostEqual(hit[2], 475 * 100 / 150)
+        # PhysicalDamageCalc1 150 within 2 hexes; ShieldCalc1 300 for him
         burst = events(res, "damage", "upswing")
         self.assertEqual({e[3] for e in burst}, {0, 1, 2, 4})
         for hit in burst:
             self.assertAlmostEqual(hit[2], 150 * 100 / 150)
-        self.assertEqual([e[2] for e in events(res, "shield")], [375.0])
+        self.assertEqual([e[2] for e in events(res, "shield")], [300.0])
 
     def test_the_burst_reaches_two_hexes(self):
         for geometry, slots in (("clump", {0, 1, 2, 4}), ("spread", {0, 1})):
@@ -200,19 +200,19 @@ class TestSmeech19(unittest.TestCase):
                 self.assertEqual({e[3] for e in events(res, "damage", "upswing")}, slots)
 
     def test_the_cast_unleashes_the_beats(self):
-        # Four attacks again between the casts (4.44 to 7.78): 505 a strike,
-        # not 325 + 20 x 18 = 685.
+        # Four attacks again between the casts (4.44 to 7.78): 475 a strike,
+        # not 325 + 20 x 15 = 625.
         _, res = run("Smeech", dummy=uniform_board(), duration=8.5, pressure=False)
         self.assertEqual(res["castTimes"], [4.0, 8.0])
         strikes = events(res, "damage", "strikes")
         self.assertEqual(len(strikes), 8)
         for hit in strikes:
-            self.assertAlmostEqual(hit[2], 505.0)
+            self.assertAlmostEqual(hit[2], 475.0)
 
     def test_a_kill_moves_the_strikes_to_the_next_target(self):
         # 1000 health: slot 0 has 1000 - 4 x 115.5 - 150 = 388 left when the
         # strikes start, slot 1 has 850. Strike 1 kills slot 0, strikes 2
-        # and 3 slot 1 (505, then 345), strike 4 goes to slot 2.
+        # and 3 slot 1 (475, then 375), strike 4 goes to slot 2.
         _, res = run("Smeech", dummy=uniform_board(hp=1000), duration=4.5, pressure=False)
         self.assertEqual([e[3] for e in events(res, "damage", "strikes")], [0, 1, 1, 2])
 
@@ -252,8 +252,8 @@ class TestSona19(unittest.TestCase):
 
     def test_the_sonic_wave_by_hand(self):
         # A full bar casts at the first tick (0.25) and lands 0.25 s later:
-        # MagicDamageCalc1 2600 split over all six, ActiveStunDuration 2 on
-        # each, ShieldCalc2 500 for the allies
+        # MagicDamageCalc1 2750 split over all six, ActiveStunDuration 2 on
+        # each, ShieldCalc2 650 for the allies
         _, res = run("Sona", fx=[{"startingMana": 220}], dummy=uniform_board(), duration=1.0,
                      pressure=False)
         self.assertEqual(res["castTimes"], [0.25])
@@ -261,9 +261,9 @@ class TestSona19(unittest.TestCase):
         self.assertEqual({e[3] for e in wave}, {0, 1, 2, 3, 4, 5})
         for hit in wave:
             self.assertEqual(hit[0], 0.5)
-            self.assertAlmostEqual(hit[2], 2600 / 6)
+            self.assertAlmostEqual(hit[2], 2750 / 6)
         self.assertEqual(res["ccTime"], 6 * 2.0)
-        self.assertEqual(res["allyShield"], 500.0)
+        self.assertEqual(res["allyShield"], 650.0)
 
     def test_producer_turns_bonus_attack_damage_and_speed_into_ability_power(self):
         # StatConversionMult 1: 50% attack speed and 20% attack damage are 70

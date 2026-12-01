@@ -204,14 +204,14 @@ class TestVarus(unittest.TestCase):
 
 class TestYunara(unittest.TestCase):
     def test_each_orb_deals_the_card_number(self):
-        # PhysicalDamageCalc1 at 2 stars: 20 at base attack damage + 5 per 100 ability
-        # power = 25, through 50 armor: 25 * 100 / 150
+        # PhysicalDamageCalc1 at 2 stars: 21 at base attack damage + 5 per 100 ability
+        # power = 26, through 50 armor: 26 * 100 / 150
         _, res = run("Yunara", fx=ONE_CAST, dummy=uniform_board(armor=50.0), duration=3.0, pressure=False)
         orbs = damage_on(res, "orb")
         self.assertTrue(orbs)
         for _, d, amount in orbs:
             self.assertEqual(d, 0)
-            self.assertAlmostEqual(amount, 25 * 100 / 150)
+            self.assertAlmostEqual(amount, 26 * 100 / 150)
 
     def test_orbs_pile_up_one_per_cast(self):
         # 50 of 80 mana, 10 an attack: the 3rd attack casts, then every 8th
@@ -229,14 +229,14 @@ class TestYunara(unittest.TestCase):
 
 class TestZiggs(unittest.TestCase):
     def test_the_bomb_splash_and_passive_through_magic_resist(self):
-        # At 2 stars: MagicDamageCalc1 235, MagicDamageCalc2 105, MagicDamageCalc3 60,
+        # At 2 stars: MagicDamageCalc1 235, MagicDamageCalc2 105, MagicDamageCalc3 56,
         # all per 100 ability power; through 50 magic resist: * 100 / 150
         _, res = run("Ziggs", fx=ONE_CAST, dummy=uniform_board(mr=50.0), duration=1.0, pressure=False)
         self.assertEqual([(d, round(a, 6)) for _, d, a in damage_on(res, "bomb")],
                          [(0, round(235 * 100 / 150, 6))])
         self.assertEqual([(d, round(a, 6)) for _, d, a in damage_on(res, "bomb splash")],
                          [(1, round(105 * 100 / 150, 6))])
-        self.assertAlmostEqual(damage_on(res, "passive")[0][2], 60 * 100 / 150)
+        self.assertAlmostEqual(damage_on(res, "passive")[0][2], 56 * 100 / 150)
 
     def test_the_passive_rides_every_attack(self):
         _, res = run("Ziggs", dummy=uniform_board(), duration=10.0, pressure=False)

@@ -161,7 +161,7 @@ class TestTeamEffects(unittest.TestCase):
         for name in ("Lucian", "Sett"):
             jazz = stats(effect(resolved, name, "DA_Jazz19"))
             self.assertAlmostEqual(jazz["amp"], 0.01 * 4)
-            self.assertAlmostEqual(jazz["hpMult"], 1.0 + 0.015 * 4)
+            self.assertAlmostEqual(jazz["hpMult"], 1.0 + 0.01 * 4)
 
     def test_hitmaker_big_shots_and_manager_spotlight_follow_the_damage_anchor(self):
         hit = resolve("Lucian", "Senna", carry="Senna")

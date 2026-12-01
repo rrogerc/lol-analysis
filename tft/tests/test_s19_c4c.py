@@ -96,16 +96,16 @@ class TestWukong(unittest.TestCase):
 
 class TestXayah(unittest.TestCase):
     def test_each_feather_lands_through_the_strips_before_it(self):
-        # PhysicalDamageCalc1 at 2 stars: 33 at base attack damage + 5 per 100 AP = 38.
+        # PhysicalDamageCalc1 at 2 stars: 35 at base attack damage + 5 per 100 AP = 40.
         # NumFeathers 30, each strips 1 armor after it hits: the k-th (from 0)
         # meets 50 - k armor.
         _, res = run("xayah", fx=FULL, dummy=uniform_board(armor=50.0), duration=1.0)
         hits = events(res, "damage", "feathers")
         self.assertEqual(len(hits), 30)
         self.assertEqual({e[3] for e in hits}, {0})
-        self.assertAlmostEqual(hits[0][2], 38 * 100 / 150)
-        self.assertAlmostEqual(hits[1][2], 38 * 100 / 149)
-        self.assertAlmostEqual(hits[29][2], 38 * 100 / 121)
+        self.assertAlmostEqual(hits[0][2], 40 * 100 / 150)
+        self.assertAlmostEqual(hits[1][2], 40 * 100 / 149)
+        self.assertAlmostEqual(hits[29][2], 40 * 100 / 121)
 
     def test_feathers_spread_over_the_cast_window(self):
         # Timeline: a 2.12 s window, the effect at 0.25 s. 30 feathers from the
@@ -236,13 +236,13 @@ class TestYone(unittest.TestCase):
 
 class TestYorick(unittest.TestCase):
     def test_untimed_solo_heals_and_plays_the_note_at_once(self):
-        # HealthCalc1 at 2 stars: 525 per 100 AP + 8% of 2340 = 525 + 187.2.
+        # HealthCalc1 at 2 stars: 565 per 100 AP + 8% of 2340 = 565 + 187.2.
         # The 3000 hit at t=0 takes 3000 * 100 / 160 = 1875 first.
         # MagicDamageCalc1 (the note): 150 on everyone within 2 hexes.
         _, res = run("yorick", fx=FULL, dummy=puncher(3000), duration=1.0)
         heals = events(res, "heal", "danse macabre")
         self.assertEqual(len(heals), 1)
-        self.assertAlmostEqual(heals[0][2], 712.2)
+        self.assertAlmostEqual(heals[0][2], 752.2)
         self.assertFalse(events(res, "damage", "zone"))
         notes = events(res, "damage", "final note")
         self.assertEqual({e[3] for e in notes}, {0, 1, 2, 4})
@@ -273,15 +273,15 @@ class TestYorick(unittest.TestCase):
                 self.assertAlmostEqual(e[2], 150.0)
 
     def test_timed_heal_comes_part_at_once_and_the_rest_over_the_solo(self):
-        # UpfrontHealPercent 0.4: 0.4 * 712.2 = 284.88 at the effect, the other
-        # 427.32 by the end of the window (2.56 s later).
+        # UpfrontHealPercent 0.4: 0.4 * 752.2 = 300.88 at the effect, the other
+        # 451.32 by the end of the window (2.56 s later).
         _, res = run("yorick", fx=FULL, dummy=puncher(3000), duration=4.0, timed=True)
         start = casts(res)[0]
         heals = events(res, "heal", "danse macabre")
         self.assertAlmostEqual(heals[0][0], start + 0.15)
-        self.assertAlmostEqual(heals[0][2], 284.88)
+        self.assertAlmostEqual(heals[0][2], 300.88)
         self.assertGreater(len(heals), 2)
-        self.assertAlmostEqual(sum(e[2] for e in heals[1:]), 427.32)
+        self.assertAlmostEqual(sum(e[2] for e in heals[1:]), 451.32)
         self.assertLessEqual(heals[-1][0], start + 2.71 + 0.25)
 
     def test_the_note_slows_attack_speed_for_four_seconds(self):

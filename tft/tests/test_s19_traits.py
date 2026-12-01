@@ -63,7 +63,6 @@ class TraitTablesInterpolate(unittest.TestCase):
     CELLS = [
         ("DA_Arcanist19", "ArcanistAP", 1, 0.25),          # [0,0],[3,0.75]: 0.75 / 3
         ("DA_Arcanist19", "ArcanistAP", 2, 0.5),           # 0.75 * 2 / 3
-        ("DA_Choreographer19", "DamageAmp", 3, 0.15),      # halfway from 0.1 (2) to 0.2 (4)
         ("DA_Encore19", "RecastEffectiveness", 1, 0.25),   # [0,0],[2,0.5]
         ("DA_GlitterBomb19", "BaseAttackSpeed", 2, 0.15),  # halfway from 0.1 to 0.2
         ("DA_GlitterBomb19", "BaseHealth", 2, 150),        # halfway from 100 to 200
@@ -76,7 +75,7 @@ class TraitTablesInterpolate(unittest.TestCase):
         ("DA_Swiftstriker19", "SwiftieAS", 3, 0.15),       # halfway from 0.08 (2) to 0.22 (4)
     ]
 
-    def test_the_thirteen_tooltip_cells_read_the_interpolated_value(self):
+    def test_the_twelve_tooltip_cells_read_the_interpolated_value(self):
         for api, row, column, expected in self.CELLS:
             with self.subTest(api=api, row=row, column=column):
                 self.assertAlmostEqual(value(api, row, column), expected, places=12)
@@ -359,9 +358,9 @@ class EffectsOnOneUnit(unittest.TestCase):
     def test_jazz(self):
         # Lucian's own non-unique traits: Jazz, Hitmaker, Encore = 3
         low = fx("Lucian", [("DA_Jazz19", 1)])
-        self.assertAlmostEqual(low["hpMult"], 1 + 3 * 0.015)
+        self.assertAlmostEqual(low["hpMult"], 1 + 3 * 0.01)
         self.assertAlmostEqual(low["amp"], 3 * 0.01)
-        self.assertAlmostEqual(fx("Lucian", [("DA_Jazz19", 3)])["amp"], 3 * 0.02)
+        self.assertAlmostEqual(fx("Lucian", [("DA_Jazz19", 3)])["amp"], 3 * 0.0175)
 
     def test_kda(self):
         # (15 stars): abilities cost 10% x 1.25 less, at combat start and after
@@ -373,9 +372,9 @@ class EffectsOnOneUnit(unittest.TestCase):
         shields = [e for e in h.events(res, "shield", "trait shield")]
         self.assertEqual([e[0] for e in shields], [8.0])
         self.assertAlmostEqual(shields[0][2], 0.15 * 850 * 1.8)
-        # stun every enemy twice (0.8 s each); 10% max Health over 8 s, twice
+        # stun every enemy twice (0.8 s each); 8% max Health over 8 s, twice
         self.assertAlmostEqual(res["ccTime"], 6 * 2 * 0.8)
-        self.assertAlmostEqual(breakdown(res, "trait damage"), 6 * 2 * 0.10 * 10 ** 6, delta=1e-3)
+        self.assertAlmostEqual(breakdown(res, "trait damage"), 6 * 2 * 0.08 * 10 ** 6, delta=1e-3)
 
     def test_pentakill(self):
         composed = fx("Karthus", [("DA_Pentakill19", 1)])
@@ -425,9 +424,9 @@ class EffectsOnOneUnit(unittest.TestCase):
         self.assertEqual(spec["captivate"], [0.1, 0.01, 6, 0.1])
 
     def test_choreographer(self):
-        # carries stand behind: double Damage Amp, 2 x 6% (2) / 2 x 15% (4)
+        # carries stand behind: double Damage Amp, 2 x 6% (2) / 2 x 13% (4)
         self.assertAlmostEqual(fx("Lulu", [("DA_Choreographer19", 1)])["amp"], 0.12)
-        self.assertAlmostEqual(fx("Lulu", [("DA_Choreographer19", 3)])["amp"], 0.30)
+        self.assertAlmostEqual(fx("Lulu", [("DA_Choreographer19", 3)])["amp"], 0.26)
         # tanks in the front rows: double Shield, 2 x 150, from combat start
         self.assertEqual(fx("Garen", [("DA_Choreographer19", 1)])["amp"], 0.0)
         self.assertAlmostEqual(fight("Garen", [("DA_Choreographer19", 1)])["shielded"], 300.0)
@@ -493,9 +492,9 @@ class EffectsOnOneUnit(unittest.TestCase):
         board = h.uniform_board()
         res = fight("Kai'Sa", [("DA_Trickshot19", 1)], dummy=board)
         self.assertAlmostEqual(breakdown(res, "ricochet"), 0.22 * breakdown(res, "auto"), places=6)
-        # (4) two: 33% and 33% of that
+        # (4) two: 30% and 30% of that
         res = fight("Kai'Sa", [("DA_Trickshot19", 3)], dummy=board)
-        self.assertAlmostEqual(breakdown(res, "ricochet"), (0.33 + 0.33 * 0.33) * breakdown(res, "auto"),
+        self.assertAlmostEqual(breakdown(res, "ricochet"), (0.3 + 0.3 * 0.3) * breakdown(res, "auto"),
                                places=6)
 
 

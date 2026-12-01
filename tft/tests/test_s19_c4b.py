@@ -31,14 +31,14 @@ def attack_times(res):
 
 class TestKayle(unittest.TestCase):
     def test_every_attack_carries_the_passive(self):
-        # MagicDamageCalc1 is 60 per 100 ability power at 2 stars
+        # MagicDamageCalc1 is 67 per 100 ability power at 2 stars
         _, res = run("kayle", dummy=uniform_board(), duration=3.0, **QUIET)
         self.assertEqual(len(events(res, "damage", "passive")), len(events(res, "attack")))
         for e in events(res, "damage", "passive"):
-            self.assertAlmostEqual(e[2], 60.0)
-        # and through 50 magic resist: 60 * 100 / 150
+            self.assertAlmostEqual(e[2], 67.0)
+        # and through 50 magic resist: 67 * 100 / 150
         _, res = run("kayle", dummy=uniform_board(mr=50.0), duration=3.0, **QUIET)
-        self.assertAlmostEqual(events(res, "damage", "passive")[0][2], 60.0 * 100 / 150)
+        self.assertAlmostEqual(events(res, "damage", "passive")[0][2], 67.0 * 100 / 150)
 
     def test_the_swords_rain_when_the_active_ends(self):
         _, res = run("kayle", fx=CAST_NOW, dummy=uniform_board(), duration=6.0, **QUIET)
@@ -88,10 +88,10 @@ class TestKayle(unittest.TestCase):
 
 class TestLeona(unittest.TestCase):
     def test_shield_and_beams_at_two_stars(self):
-        # ShieldCalc1 750; seven beams of 75 shared by the four enemies within
+        # ShieldCalc1 775; seven beams of 75 shared by the four enemies within
         # two hexes in the clump: 7 / 4 = 1.75 beams each
         _, res = run("leona", fx=CAST_NOW, dummy=uniform_board(), duration=1.0, **QUIET)
-        self.assertAlmostEqual(events(res, "shield")[0][2], 750.0)
+        self.assertAlmostEqual(events(res, "shield")[0][2], 775.0)
         beams = events(res, "damage", "beams")
         self.assertEqual({e[3] for e in beams}, {0, 1, 2, 4})
         for e in beams:
@@ -119,7 +119,7 @@ class TestLeona(unittest.TestCase):
         _, res = run("leona", fx=CAST_NOW, dummy=uniform_board(), duration=3.0, **QUIET)
         self.assertAlmostEqual(res["probe"]["lockUntil"], landed(res) + 4.0)
         # a blow that spends the shield releases it there: 1500 physical
-        # through 60 armor is 937.5, more than the 750 shield
+        # through 60 armor is 937.5, more than the 775 shield
         _, res = run("leona", fx=CAST_NOW, dummy=one_hitter(pre=1500.0, period=1.0), duration=1.5,
                      pressure=True)
         blow = [e for e in events(res, "take") if e[0] > landed(res)][0]
@@ -281,7 +281,7 @@ class TestShyvana(unittest.TestCase):
 
 class TestThresh(unittest.TestCase):
     def test_the_drain_steals_max_health_as_true_damage(self):
-        # MagicDamageCalc1 100 over 3 s in 0.25 s ticks: 100 / 12 a tick on
+        # MagicDamageCalc1 75 over 3 s in 0.25 s ticks: 75 / 12 a tick on
         # each of the three nearest of the enemies within two hexes, through
         # any magic resist; he gains all of it as max health
         for geometry, slots in (("clump", {0, 1, 2}), ("spread", {0, 1})):
@@ -292,18 +292,18 @@ class TestThresh(unittest.TestCase):
                 self.assertEqual({e[3] for e in drain}, slots)
                 self.assertEqual(len(drain), 12 * len(slots))
                 for e in drain:
-                    self.assertAlmostEqual(e[2], 100.0 / 12)
-                self.assertAlmostEqual(res["probe"]["maxHp"], kit("thresh")["hpStar"] + 100.0 * len(slots))
+                    self.assertAlmostEqual(e[2], 75.0 / 12)
+                self.assertAlmostEqual(res["probe"]["maxHp"], kit("thresh")["hpStar"] + 75.0 * len(slots))
 
     def test_the_heal_and_the_durability(self):
         # a 1600 blow through 60 armor is 1000 before the ability lands; the
-        # heal (HealthCalc1, 400) lands at 0.25, and the next blow, inside
+        # heal (HealthCalc1, 440) lands at 0.25, and the next blow, inside
         # the drain, is 15% smaller
         _, res = run("thresh", fx=CAST_NOW, dummy=one_hitter(pre=1600.0, period=0.2), duration=0.45,
                      pressure=True)
         takes = events(res, "take")
         self.assertAlmostEqual(takes[0][2], 1000.0)
-        self.assertAlmostEqual(events(res, "heal", "heal")[0][2], 400.0)
+        self.assertAlmostEqual(events(res, "heal", "heal")[0][2], 440.0)
         self.assertAlmostEqual(takes[1][2], 1000.0 * 0.85)
 
     def test_the_drain_is_the_channel_of_his_timeline(self):

@@ -111,13 +111,13 @@ class TestBard(unittest.TestCase):
         self.assertEqual([e[3] for e in hits], [0])
         self.assertAlmostEqual(hits[0][2], 400.0 * 100.0 / 150.0)
 
-    def test_the_wave_loses_thirty_percent_per_enemy_down_to_thirty(self):
-        # FalloffPerUnit 0.3, MinimumDamagePercent 0.3: 400 * 1, 0.7, 0.4,
-        # then 0.3 (1 - 0.9 = 0.1 is below the floor)
+    def test_the_wave_loses_thirty_percent_per_enemy_down_to_a_quarter(self):
+        # FalloffPerUnit 0.3, MinimumDamagePercent 0.25: 400 * 1, 0.7, 0.4,
+        # then 0.25 (1 - 0.9 = 0.1 is below the floor)
         _, res = run("bard", fx=self.ONCE, dummy=uniform_board(), duration=1.0, pressure=False)
         hits = hits_at(res, "meeps", lands(res)[0])
         self.assertEqual(sorted(hits), [0, 1, 2, 3])
-        for slot, expected in ((0, 400.0), (1, 280.0), (2, 160.0), (3, 120.0)):
+        for slot, expected in ((0, 400.0), (1, 280.0), (2, 160.0), (3, 100.0)):
             self.assertAlmostEqual(hits[slot], expected)
 
     def test_a_backline_target_still_takes_the_wave(self):
@@ -404,11 +404,11 @@ class TestGalio(unittest.TestCase):
     ONCE = [{"startingMana": 70}]
 
     def test_shield_and_storm_are_the_two_star_numbers(self):
-        # ShieldCalc1: 400 per 100 ability power + 10% of 1980 = 598.
+        # ShieldCalc1: 350 per 100 ability power + 10% of 1980 = 548.
         # MagicDamageCalc1 180 through 50 magic resist: 120, on the current
         # target since no one has hit him yet
         _, res = run("galio", fx=self.ONCE, dummy=uniform_board(mr=50.0), duration=1.0, pressure=False)
-        self.assertAlmostEqual(events(res, "shield", "storm shield")[0][2], 598.0)
+        self.assertAlmostEqual(events(res, "shield", "storm shield")[0][2], 548.0)
         hits = events(res, "damage", "storm")
         self.assertEqual([e[3] for e in hits], [0])
         self.assertAlmostEqual(hits[0][2], 120.0)

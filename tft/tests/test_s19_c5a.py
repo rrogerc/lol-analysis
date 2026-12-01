@@ -156,10 +156,10 @@ class TestAphelios(unittest.TestCase):
         self.assertAlmostEqual(res["probe"]["mana"], 10.0)
 
     def test_a_chakram_every_four_attacks_adds_to_each_attack(self):
-        # PhysicalDamageCalc3: 10 per Chakram; the 4th attack earns one for the 5th
+        # PhysicalDamageCalc3: 12 per Chakram; the 4th attack earns one for the 5th
         res = self.fight(duration=14.0, fx=())
         bonus = [round(e[2], 6) for e in events(res, "damage", "chakrams")]
-        self.assertEqual(bonus[:8], [10.0] * 4 + [20.0] * 4)
+        self.assertEqual(bonus[:8], [12.0] * 4 + [24.0] * 4)
         self.assertEqual(len(events(res, "attack")) - len(bonus), 4)
 
     def test_the_last_chakram_adds_attack_damage(self):
@@ -169,11 +169,11 @@ class TestAphelios(unittest.TestCase):
         autos = [e[2] for e in events(res, "damage", "auto")]
         chakrams = [e[2] for e in events(res, "damage", "chakrams")]
         # MaxChakramsExtraAD 30% from the second attack's Chakram on:
-        # 90 x 1.3 x 1.1 = 128.7, and 2 Chakrams x 10 x 1.3 = 26
+        # 90 x 1.3 x 1.1 = 128.7, and 2 Chakrams x 12 x 1.3 = 31.2
         self.assertAlmostEqual(autos[1], 99.0)
         self.assertAlmostEqual(autos[2], 90 * 1.3 * 1.1)
-        self.assertAlmostEqual(chakrams[0], 10.0)
-        self.assertAlmostEqual(chakrams[1], 2 * 10 * 1.3)
+        self.assertAlmostEqual(chakrams[0], 12.0)
+        self.assertAlmostEqual(chakrams[1], 2 * 12 * 1.3)
 
 
 class TestDrMundo(unittest.TestCase):
@@ -414,14 +414,14 @@ class TestMordekaiser(unittest.TestCase):
 
 class TestNidalee(unittest.TestCase):
     def test_at_full_health_she_pounces_as_a_cougar(self):
-        # MagicDamageCalc2 210, 40% more each pounce: 210, 294, 378, 462, going round the
+        # MagicDamageCalc2 225, 40% more each pounce: 225, 315, 405, 495, going round the
         # enemies within PounceSearchRadius 2 of the target
         for geometry, slots in (("clump", [0, 1, 2, 4]), ("spread", [0, 1, 0, 1])):
             sheet, res = run("nidalee", fx=ONE_CAST, geometry=geometry, dummy=uniform_board(), duration=0.5,
                              pressure=False)
             pounces = events(res, "damage", "pounce party")
             self.assertEqual([e[3] for e in pounces], slots)
-            for e, amount in zip(pounces, (210.0, 294.0, 378.0, 462.0)):
+            for e, amount in zip(pounces, (225.0, 315.0, 405.0, 495.0)):
                 self.assertAlmostEqual(e[2], amount)
             # the opening sheet shows the human bar she opens with, 45, not the
             # Cougar's she ends the fight with (Driver::OPENING_AT_START)
@@ -458,7 +458,7 @@ class TestNidalee(unittest.TestCase):
         self.assertEqual(sheet["manaMax"], 45.0)
 
     def test_dance_of_life_below_three_quarters(self):
-        # HealthCalc1 500; MagicDamageCalc1 540 on the target; NumFlowers 3 x
+        # HealthCalc1 525; MagicDamageCalc1 540 on the target; NumFlowers 3 x
         # MagicDamageCalc3 120 within AOEHexRange 1 of it (0 and 1 packed, 0 spread)
         for geometry, bloom in (("clump", {0, 1}), ("spread", {0})):
             _, res = run("nidalee", geometry=geometry, dummy=one_hitter(pre=400.0, period=0.5, attackers=2),
@@ -466,7 +466,7 @@ class TestNidalee(unittest.TestCase):
             land = events(res, "land")[0][0]
             cast = events(res, "cast")[0]
             self.assertLess(cast[5], 0.75 * 2160)
-            self.assertEqual([e[2] for e in events(res, "heal", "dance of life")], [500.0])
+            self.assertEqual([e[2] for e in events(res, "heal", "dance of life")], [525.0])
             self.assertEqual(events(res, "damage", "pounce party"), [])
             # slot 0 has 110 magic resist, slot 1 50
             javelin = events(res, "damage", "javelin")
@@ -483,7 +483,7 @@ class TestNidalee(unittest.TestCase):
 class TestApheliosHeartsteel(unittest.TestCase):
     def test_the_upgrade_starts_combat_with_five_chakrams(self):
         # Heartsteel (3), his first Bias: HeartsteelStan_CombatStartChakrams 5,
-        # each adding PhysicalDamageCalc3 10 to every attack from the first
+        # each adding PhysicalDamageCalc3 12 to every attack from the first
         for traits, held in (([], 0), ([("DA_Heartsteel19", 1)], 0), ([("DA_Heartsteel19", 2)], 5)):
             with self.subTest(traits=traits):
                 _, res = run("aphelios", traits=traits, dummy=uniform_board(), duration=0.5,
@@ -493,7 +493,7 @@ class TestApheliosHeartsteel(unittest.TestCase):
                     self.assertEqual(first, [])
                     continue
                 self.assertEqual(len(first), 1)
-                self.assertAlmostEqual(first[0][2], 10 * held)
+                self.assertAlmostEqual(first[0][2], 12 * held)
 
 
 if __name__ == "__main__":

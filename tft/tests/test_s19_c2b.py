@@ -344,16 +344,16 @@ class TestSeraphine(unittest.TestCase):
 
 class TestTristana(unittest.TestCase):
     def test_three_bombs_and_the_final_blast(self):
-        # PhysicalDamageCalc1 190 + 20 = 210; PhysicalDamageCalc2 twice that, 420.
-        # Through 50 armor: 140, 140, 280.
+        # PhysicalDamageCalc1 205 + 20 = 225; PhysicalDamageCalc2 twice that, 450.
+        # Through 50 armor: 150, 150, 300.
         for geometry in ("clump", "spread"):
             with self.subTest(geometry=geometry):
                 _, res = run("tristana", fx=OPENING, dummy=uniform_board(armor=50.0),
                              geometry=geometry, duration=0.3, pressure=False)
                 self.assertEqual([(h[1], round(h[2], 9)) for h in hits(res, "bombs")],
-                                 [(0, 140.0), (1, 140.0)])
+                                 [(0, 150.0), (1, 150.0)])
                 self.assertEqual([(h[1], round(h[2], 9)) for h in hits(res, "final blast")],
-                                 [(2, 280.0)])
+                                 [(2, 300.0)])
 
     def test_fewer_enemies_fewer_bombs_and_the_last_is_the_final_blast(self):
         for health, bombs, final in (((10000, 10000), [0], [1]), ((10000,), [], [0])):

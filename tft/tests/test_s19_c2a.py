@@ -292,14 +292,14 @@ class TestCamille(unittest.TestCase):
 
 class TestEzreal(unittest.TestCase):
     def test_the_detonation_and_its_splash_at_two_stars(self):
-        # PhysicalDamageCalc1 is 285 (attack damage) + 45 (ability power) = 330 at 2 stars;
-        # PhysicalDamageCalc2 is 33% of it, 108.9. Through 50 armor: 220 and 72.6.
+        # PhysicalDamageCalc1 is 300 (attack damage) + 45 (ability power) = 345 at 2 stars;
+        # PhysicalDamageCalc2 is 33% of it, 113.85. Through 50 armor: 230 and 75.9.
         _, res = cast_now("Ezreal", dummy=board(armor=50.0), duration=1.0)
         land = landed(res)
-        self.assertEqual(list(hits(res, "detonation", land).items()), [(0, 330.0 * 100 / 150)])
+        self.assertEqual(list(hits(res, "detonation", land).items()), [(0, 345.0 * 100 / 150)])
         splash = hits(res, "splash", land)
         self.assertEqual(set(splash), {1})
-        self.assertAlmostEqual(splash[1], 108.9 * 100 / 150)
+        self.assertAlmostEqual(splash[1], 113.85 * 100 / 150)
 
     def test_the_splash_is_one_hex_around_the_target(self):
         # one hex from slot 0: slot 1 in the clump, nobody spread out
@@ -510,18 +510,18 @@ class TestEzrealHeartsteelAndEncore(unittest.TestCase):
                    duration=duration, pressure=False)[1]
 
     def test_the_upgrade_amplifies_the_detonation_and_widens_every_third_cast(self):
-        # Heartsteel (3), his first Bias: PhysicalDamageCalc1 330 and
-        # PhysicalDamageCalc2 108.9 each x (1 +
+        # Heartsteel (3), his first Bias: PhysicalDamageCalc1 345 and
+        # PhysicalDamageCalc2 113.85 each x (1 +
         # HeartsteelStan_PercentIncreasedAbilityDamage 0.25); the third cast
         # splashes within 2 hexes (slots 1, 2 and 4 packed), the others within 1
         res = self.casts([("DA_Heartsteel19", 2)])
         lands = [e[0] for e in events(res, "land")]
         self.assertGreaterEqual(len(lands), 4)
         for e in events(res, "damage", "detonation"):
-            self.assertAlmostEqual(e[2], 330 * 1.25)
+            self.assertAlmostEqual(e[2], 345 * 1.25)
         splash = events(res, "damage", "splash")
         for e in splash:
-            self.assertAlmostEqual(e[2], 108.9 * 1.25)
+            self.assertAlmostEqual(e[2], 113.85 * 1.25)
         self.assertEqual([sorted(e[3] for e in splash if e[0] == t) for t in lands[:4]],
                          [[1], [1], [1, 2, 4], [1]])
 
@@ -531,7 +531,7 @@ class TestEzrealHeartsteelAndEncore(unittest.TestCase):
                 res = self.casts(traits)
                 lands = [e[0] for e in events(res, "land")]
                 for e in events(res, "damage", "detonation"):
-                    self.assertAlmostEqual(e[2], 330.0)
+                    self.assertAlmostEqual(e[2], 345.0)
                 splash = events(res, "damage", "splash")
                 self.assertEqual([sorted(e[3] for e in splash if e[0] == t) for t in lands[:4]],
                                  [[1]] * 4)
@@ -546,8 +546,8 @@ class TestEzrealHeartsteelAndEncore(unittest.TestCase):
                              duration=0.5, pressure=False)
                 encore = sorted((e[3], e[2]) for e in events(res, "damage", "encore"))
                 self.assertEqual([e[0] for e in encore], [0, 1])
-                self.assertAlmostEqual(encore[0][1], 330 * mult)
-                self.assertAlmostEqual(encore[1][1], 108.9 * mult)
+                self.assertAlmostEqual(encore[0][1], 345 * mult)
+                self.assertAlmostEqual(encore[1][1], 113.85 * mult)
         _, res = run("ezreal", fx=[{"startingMana": 500}], dummy=uniform_board(), duration=0.5,
                      pressure=False)
         self.assertEqual(events(res, "damage", "encore"), [])

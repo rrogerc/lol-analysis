@@ -88,30 +88,30 @@ class TestNunu(unittest.TestCase):
 
 class TestPyke(unittest.TestCase):
     def test_the_cast_hits_the_target_and_the_x(self):
-        # PhysicalDamageCalc1 515 and PhysicalDamageCalc2 150 at 2 stars at
+        # PhysicalDamageCalc1 470 and PhysicalDamageCalc2 135 at 2 stars at
         # base attack damage; through 50 armor: * 100 / 150
         for geometry, x in (("clump", {1, 2, 3}), ("spread", set())):
             with self.subTest(geometry=geometry):
                 _, res = run("Pyke", fx=FULL, dummy=uniform_board(armor=50.0), duration=0.6,
                              pressure=False, geometry=geometry)
                 land = land_times(res)[0]
-                self.assertEqual(damage_at(res, "ability", land), {0: [515 * 100 / 150]})
+                self.assertEqual(damage_at(res, "ability", land), {0: [470 * 100 / 150]})
                 hits = damage_at(res, "x shape", land)
                 self.assertEqual(set(hits), x)
                 for amounts in hits.values():
-                    self.assertAlmostEqual(amounts[0], 150 * 100 / 150)
+                    self.assertAlmostEqual(amounts[0], 135 * 100 / 150)
 
     def test_the_cast_executes_what_it_leaves_under_ten_percent(self):
         # GenericCalc1 is 0.08 + 0.02 per 100 ability power: 10%. The X
-        # leaves 160 - 150 = 10 < 16 on slots 1 to 3; the backline is not
+        # leaves 145 - 135 = 10 < 14.5 on slots 1 to 3; the backline is not
         # struck and stays.
-        board = uniform_board(hp=160.0)
+        board = uniform_board(hp=145.0)
         board["slots"][0] = dict(board["slots"][0], hp=10 ** 6)
         _, res = run("Pyke", fx=FULL, dummy=board, duration=0.6, pressure=False)
         executed = {e[3] for e in events(res, "kill") if e[4] == "execute"}
         self.assertEqual(executed, {1, 2, 3})
-        self.assertEqual(res["left"][4], 160.0)
-        self.assertEqual(res["left"][5], 160.0)
+        self.assertEqual(res["left"][4], 145.0)
+        self.assertEqual(res["left"][5], 145.0)
 
     def test_an_enemy_under_the_threshold_draws_a_free_cast(self):
         # His first attack, 105 * 1.1 = 115.5, leaves slot 0 at 4.5 of 120:
@@ -128,7 +128,7 @@ class TestPyke(unittest.TestCase):
                 hits = damage_at(res, "x shape", 0.0)
                 self.assertEqual(set(hits), x)
                 for amounts in hits.values():
-                    self.assertAlmostEqual(amounts[0], 150.0)
+                    self.assertAlmostEqual(amounts[0], 135.0)
 
 
 class TestRell(unittest.TestCase):
@@ -365,13 +365,13 @@ class TestVi(unittest.TestCase):
 
 class TestVladimir(unittest.TestCase):
     def test_the_phantom_hits_the_three_nearest(self):
-        # MagicDamageCalc1 180 at 2 stars; through 50 magic resist * 100 / 150
+        # MagicDamageCalc1 165 at 2 stars; through 50 magic resist * 100 / 150
         for geometry in ("clump", "spread"):
             with self.subTest(geometry=geometry):
                 _, res = run("Vladimir", fx=FULL, dummy=uniform_board(mr=50.0), duration=0.6,
                              pressure=False, geometry=geometry)
                 hits = damage_at(res, "phantom", land_times(res)[0])
-                self.assertEqual(hits, {d: [120.0] for d in (0, 1, 2)})
+                self.assertEqual(hits, {d: [110.0] for d in (0, 1, 2)})
 
     def test_every_fifth_cast_drops_the_chandelier(self):
         # MagicDamageCalc2 640 at 2 stars, 10% less per hex from the target

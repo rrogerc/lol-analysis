@@ -194,8 +194,8 @@ class TestAurora(unittest.TestCase):
 
 
 class TestGaren(unittest.TestCase):
-    # HealthCalc1 400 + 12% max health; 2 stars has 1300 * 1.8 = 2340
-    # health, so 400 + 0.12 * 2340 = 680.8. PercentHealUpFront 0.3, the
+    # HealthCalc1 435 + 12% max health; 2 stars has 1300 * 1.8 = 2340
+    # health, so 435 + 0.12 * 2340 = 715.8. PercentHealUpFront 0.3, the
     # rest over HealOverSeconds 0.9. PhysicalDamageCalc1 105 at base attack
     # damage. 70 armor.
 
@@ -206,31 +206,31 @@ class TestGaren(unittest.TestCase):
         _, res = run("garen", fx=[{"startingMana": 40}], dummy=one_hitter(pre=2000.0), duration=2.6)
         heals = events(res, "heal", "heal")
         self.assertAlmostEqual(heals[0][0], 1.5)
-        self.assertAlmostEqual(heals[0][2], 680.8 * 0.3)
+        self.assertAlmostEqual(heals[0][2], 715.8 * 0.3)
         # the rest over 0.9 s, paid on the ticks at 1.75, 2.0, 2.25 and 2.5
         rest = [e[2] for e in heals[1:]]
         for got, want in zip(rest, [0.25, 0.25, 0.25, 0.15]):
-            self.assertAlmostEqual(got, 680.8 * 0.7 * want / 0.9)
-        self.assertAlmostEqual(sum(e[2] for e in heals), 680.8)
+            self.assertAlmostEqual(got, 715.8 * 0.7 * want / 0.9)
+        self.assertAlmostEqual(sum(e[2] for e in heals), 715.8)
         # The hit at 2.0 (Weakened by the wave to 90%) leaves him at
-        # 2340 - 2000 * 100 / 170 * 1.9 + the heals so far, about 574, under
+        # 2340 - 2000 * 100 / 170 * 1.9 + the heals so far, about 598, under
         # 35% of 2340: a shield worth half the healing received by then (the
         # up-front part and two ticks).
         shield = events(res, "shield", "synthwave")
         self.assertEqual(len(shield), 1)
         self.assertAlmostEqual(shield[0][0], 2.0)
-        self.assertAlmostEqual(shield[0][2], 0.5 * (680.8 * 0.3 + 2 * 680.8 * 0.7 * 0.25 / 0.9))
+        self.assertAlmostEqual(shield[0][2], 0.5 * (715.8 * 0.3 + 2 * 715.8 * 0.7 * 0.25 / 0.9))
 
     def test_synthwave_counts_shields_received(self):
         # A 300 shield at combat start (an item's) takes 300 of the first
         # hit, so he crosses 35% on the third hit, at 3.0, after the whole
-        # 680.8 heal: half of the heal and half of the shield.
+        # 715.8 heal: half of the heal and half of the shield.
         _, res = run("garen", fx=[{"startingMana": 40}, {"shieldAtStart": [300 / 2340, 30.0]}],
                      dummy=one_hitter(pre=2000.0), duration=3.5)
         shield = events(res, "shield", "synthwave")
         self.assertEqual(len(shield), 1)
         self.assertAlmostEqual(shield[0][0], 3.0)
-        self.assertAlmostEqual(shield[0][2], 0.5 * (680.8 + 300.0))
+        self.assertAlmostEqual(shield[0][2], 0.5 * (715.8 + 300.0))
 
     def test_the_wave_hits_the_line(self):
         # 105 through 50 armor; the frontline packed, the target alone spread out
@@ -438,15 +438,15 @@ class TestJinx(unittest.TestCase):
 class TestAluneHeartsteel(unittest.TestCase):
     def test_the_upgrade_fires_five_blasts_at_the_target(self):
         # Heartsteel (3), her first Bias: HeartsteelStan_NumMissiles 5 blasts of
-        # MagicDamageCalc2 45, landing with the cast, raised like the rest by
-        # the trait's own AluneAP (7 ability power): 45 x 1.07
+        # MagicDamageCalc2 52, landing with the cast, raised like the rest by
+        # the trait's own AluneAP (7 ability power): 52 x 1.07
         _, res = run("alune", fx=[{"startingMana": 500}], traits=[("DA_Heartsteel19", 2)],
                      dummy=uniform_board(), duration=1.2, pressure=False)
         land = events(res, "land")[0][0]
         blasts = events(res, "damage", "heartsteel blasts")
         self.assertEqual([(e[0], e[3]) for e in blasts], [(land, 0)] * 5)
         for e in blasts:
-            self.assertAlmostEqual(e[2], 45 * 1.07)
+            self.assertAlmostEqual(e[2], 52 * 1.07)
 
     def test_no_blasts_without_a_bias(self):
         for traits in ([], [("DA_Heartsteel19", 1)]):
