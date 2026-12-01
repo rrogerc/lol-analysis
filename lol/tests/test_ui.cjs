@@ -428,7 +428,7 @@ async function checkBuildsFights() {
     "Nothing on the tab says survives, or shows an estimated time");
   assert(!/expected kill/i.test(h.element("view-builds").textContent),
     "A build has one kill time on the tab, and that is all it is called");
-  assert(!/survive|\u2248/.test([context.MEAN_TITLE, context.BOARD_TIME_TITLE, context.BOARD_MEAN_TITLE, context.KILL_TIME_TITLE].join(" ")));
+  assert(!/survive|\u2248/.test([context.BOARD_TIME_TITLE, context.KILL_TIME_TITLE].join(" ")));
   ++passedSuites;
 }
 
@@ -560,7 +560,7 @@ async function checkBuildsLeaderboard() {
 
   const heads = sc => plain(boardColumns(sc).map(c => c.th));
   assert.deepEqual(heads(squishy.scenario), ["#", "Champion", "Best build", "Kill time", "vs bruiser", "vs tank", "DPS", "Damage", "Gold"]);
-  assert.deepEqual(heads(overall.scenario), ["#", "Champion", "Best build", "vs squishy", "vs bruiser", "vs tank", "Mean", "Gold"]);
+  assert.deepEqual(heads(overall.scenario), ["#", "Champion", "Best build", "vs squishy", "vs bruiser", "vs tank", "Gold"]);
 
   const body = () => h.query("#bboard-tbl tbody").children;
   const texts = () => body().map(tr => tr.children.map(td => td.textContent));
@@ -623,10 +623,10 @@ async function checkBuildsLeaderboard() {
   bstate.scenario = "full-overall";
   show(overall);
   assert.deepEqual(texts(), [
-    ["1", "Ahri", "Boots + Ahri's item", "0.00s instant", "4.49s", "7.69s", "0.00s instant", "16,001"],
-    ["2", "Kayle", "Boots + Kayle's item", "1.21s", "2.50s", "4.21s", "2.34s", "16,002"],
+    ["1", "Ahri", "Boots + Ahri's item", "0.00s instant", "4.49s", "7.69s", "16,001"],
+    ["2", "Kayle", "Boots + Kayle's item", "1.21s", "2.50s", "4.21s", "16,002"],
   ]);
-  assert.equal(body()[0].children[6].title, INSTANT_TITLE);
+  assert.equal(body()[0].children[3].title, INSTANT_TITLE);
   assert.deepEqual(facts().slice(1, 6), [
     ...dummies,
     "Ranked on every target at once, by the geometric mean of kill times, champions that kill all of them first",
@@ -754,11 +754,11 @@ async function checkBuildsLeaderboard() {
   bstate.scenario = "full-overall";
   show(overall, { sortKey: "vs-tank" });
   assert.deepEqual(names(), ["Kayle", "Ahri"]);
-  await sortBy("Mean");
+  // the overall board has no column for the mean it ranks by: a link that
+  // asks for one falls back to the rank
+  show(overall, { sortKey: "mean" });
   assert.deepEqual(names(), ["Ahri", "Kayle"]);
-  assert.equal(element("bboard-status").textContent, "2 champions \u00b7 sorted by Mean, fastest first");
-  await sortBy("Mean");
-  assert.deepEqual(names(), ["Kayle", "Ahri"]);
+  assert.equal(element("bboard-status").textContent, "2 champions");
 
   show(overall, { sortKey: "dps", sortDir: -1 });
   assert.deepEqual(names(), ["Ahri", "Kayle"]);

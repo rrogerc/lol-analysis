@@ -336,7 +336,6 @@ async function showPending(req) {
 // A kill time is the cell's `ttkExp` wherever the tab shows one: the fight's
 // own time, or for a build with an execute the blend the engine ranks it by.
 const KILL_TIME_TITLE = "Ranking metric. A build that relies on an execute gets the average of its kill time with the execute and without it: expected-value crit always lands in the execute window, but real crit only would some of the time, so the two are weighted by that probability";
-const MEAN_TITLE = "Ranking metric: the geometric mean of the kill times against every target, each weighted by the share of damage that goes to that kind of enemy. It reads the times in percentage terms, so a long fight counts for no more than a short one. Builds that kill every target rank above builds that leave one standing; a target a build can't kill counts as the time its average damage would have needed.";
 // A dummy's stats, as a scenario's line, the column headings' notes and the
 // breakdown give them. Its bonus health is the share of its HP that comes from
 // items and runes, which Giant Slayer reads (builds.py targetBonusHp).
@@ -519,7 +518,7 @@ function buildCell(row) {
 
 // Columns depend on the cell: a per-target cell leads with its own fight and
 // adds the build's kill time against the tier's other targets; the overall
-// cell shows every target, then the mean it is ranked by.
+// cell shows every target (its rank is their weighted mean).
 function buildColumns(sc) {
   const targets = sc.targets || [];
   const cols = [
@@ -529,8 +528,6 @@ function buildColumns(sc) {
   ];
   if (sc.overall) {
     targets.forEach(t => cols.push({ th: `vs ${t.target}`, title: vsTitle(t), td: r => vsCell(r, t) }));
-    cols.push({ th: "Mean", title: MEAN_TITLE,
-                td: r => cell(r.mean != null ? r.mean.toFixed(2) + "s" : "—") });
   } else {
     cols.push({ th: "Kill time", title: KILL_TIME_TITLE,
                 td: r => r.ttkExp != null ? cell(r.ttkExp.toFixed(2) + "s") : cantKillCell(r, sc) });
@@ -655,13 +652,7 @@ function openBoardChampion(slug) {
 }
 
 const BOARD_TIME_TITLE = "Ranking metric: the kill time of the champion's best build against this target. A champion that can't kill the target within the time limit ranks below every one that does, most damage first.";
-const BOARD_MEAN_TITLE = "Ranking metric: the geometric mean of the best build's kill times against every target, each weighted by the share of damage that goes to that kind of enemy. It reads the times in percentage terms, so a long fight counts for no more than a short one. Champions that kill every target rank above those that leave one standing.";
-const INSTANT_TITLE = "Dead at 0.00s: this kit lands its whole opening combo in the fight's first instant, with no cast or travel time between the hits. The time — and an overall mean built on it — says more about the kit than about the champion.";
-
-// Whether any of the row's fights ends the instant it starts.
-function boardInstant(r) {
-  return Object.values(r.vs || {}).some(v => v.ttkExp === 0);
-}
+const INSTANT_TITLE = "Dead at 0.00s: this kit lands its whole opening combo in the fight's first instant, with no cast or travel time between the hits. The time, and an overall rank built on it, says more about the kit than about the champion.";
 
 function boardInstantTag(td) {
   td.append(tftText("span", " instant", "ci"));
@@ -708,7 +699,7 @@ function boardChampionCell(r) {
 }
 
 // A target's board leads with that fight, then the same build against the
-// tier's other targets; the overall board shows every target and the mean.
+// tier's other targets; the overall board shows every target.
 // A column with `sort` (the value a row is ordered by, null = nothing to order
 // on) can order the table: ascending at first, `desc` the other way; `first`
 // names what either direction puts on top. A target's column has one `key` on
@@ -730,10 +721,6 @@ function boardColumns(sc) {
   ];
   if (sc.overall) {
     targets.forEach(t => cols.push(vs(t)));
-    cols.push({ key: "mean", th: "Mean", title: BOARD_MEAN_TITLE, sort: r => r.mean ?? null, first: ["fastest", "slowest"], td: r => {
-      const td = cell(r.mean != null ? r.mean.toFixed(2) + "s" : "—");
-      return boardInstant(r) ? boardInstantTag(td) : td;
-    } });
   } else {
     cols.push(time(sc, { th: "Kill time", title: BOARD_TIME_TITLE }));
     targets.filter(t => t.target !== sc.target).forEach(t => cols.push(vs(t)));
@@ -756,8 +743,8 @@ function boardRows(d) {
 }
 
 // The column the table is ordered by and the direction (1 ascending): the one
-// chosen where this scenario's board has it — Mean is the overall board's, DPS
-// and Damage a target's — else the rank.
+// chosen where this scenario's board has it — DPS and Damage are a target's
+// board's alone — else the rank.
 function boardSort(cols) {
   const col = cols.find(c => c.sort && c.key === bboard.sortKey);
   return col ? { col, dir: bboard.sortDir } : { col: cols[0], dir: 1 };
