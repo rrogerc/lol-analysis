@@ -683,7 +683,7 @@ Object.defineProperties(globalThis, {
   MU_LANES: { get: () => MU_LANES, configurable: true },
   DEFENSE_LABELS: { get: () => DEFENSE_LABELS, configurable: true },
   WARMER_WHY: { get: () => WARMER_WHY, configurable: true },
-  EXPECTED_TITLE: { get: () => EXPECTED_TITLE, configurable: true },
+  KILL_TIME_TITLE: { get: () => KILL_TIME_TITLE, configurable: true },
   MEAN_TITLE: { get: () => MEAN_TITLE, configurable: true },
   DD_KIND_LABEL: { get: () => DD_KIND_LABEL, configurable: true },
   TTD_TITLE: { get: () => TTD_TITLE, configurable: true },

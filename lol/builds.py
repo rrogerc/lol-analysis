@@ -1182,6 +1182,14 @@ def kill_time(r, duration):
     return duration + r["hp_left"] / r["dps"] if r["dps"] > 0 else None
 
 
+def fight_dps(r):
+    """One fight's damage per second over its kill time. The engine's `dps`
+    is over the fight it ran, which an execute ends sooner than the expected
+    time the build is ranked and reported at (`ttk_exp`). A fight the limit
+    ended keeps the engine's figure, over the whole limit."""
+    return r["total"] / r["ttk_exp"] if r["ttk_exp"] else r["dps"]
+
+
 def rank_key(r):
     """Sort key of one fight, best first. Rank on the EXPECTED kill time
     (real time, plus the charge-back for an execute that deterministic crit
@@ -1220,15 +1228,16 @@ def overall_key(rs, targets):
 
 
 def _fight_row(r, duration, best):
-    """One fight's numbers for a row's `vs` map. `loss` is the kill time as a
-    multiple of the target's best build's (1.0 = as good as it gets)."""
+    """One fight's numbers for a row's `vs` map. `ttkExp` is its kill time,
+    the only one a cell keeps (None: the target outlived the fight), and
+    `dps` the damage over it. `loss` is the kill time as a multiple of the
+    target's best build's (1.0 = as good as it gets)."""
     kt = kill_time(r, duration)
     return {
-        "ttk": round(r["ttk"], 2) if r["ttk"] is not None else None,
         "ttkExp": round(r["ttk_exp"], 2) if r["ttk_exp"] is not None else None,
         "killTime": round(kt, 2) if kt is not None else None,
         "loss": round(kt / best, 4) if kt is not None and best else None,
-        "dps": round(r["dps"]), "total": round(r["total"]),
+        "dps": round(fight_dps(r)), "total": round(r["total"]),
         "attacks": r["attacks"],
         "breakdown": {k: round(v) for k, v in r["breakdown"].items()},
     }
@@ -1406,12 +1415,11 @@ def compute_tier(slug, tier, paths, log=None):
             else:
                 r = rs[key]
                 row.update({
-                    "ttk": round(r["ttk"], 2) if r["ttk"] is not None else None,
                     "ttkExp": (round(r["ttk_exp"], 2)
                                if r["ttk_exp"] is not None else None),
                     "ttkEff": (round(r["ttk_eff"], 3)
                                if r["ttk_eff"] is not None else None),
-                    "dps": round(r["dps"]), "total": round(r["total"]),
+                    "dps": round(fight_dps(r)), "total": round(r["total"]),
                     "attacks": r["attacks"],
                     "breakdown": {s: round(v) for s, v in r["breakdown"].items()},
                 })
@@ -1728,9 +1736,9 @@ def cmd_sim(args):
     if sheet["items"]:
         print(f"Items ({sheet['gold']}g): {', '.join(sheet['items'])}")
     print()
-    dead = f"target dies at {r['ttk']:.2f}s" if r["ttk"] is not None else \
+    dead = f"target dies at {r['ttk_exp']:.2f}s" if r["ttk_exp"] is not None else \
            f"can't kill in {args.duration:g}s: {r['hp_left']:.0f} hp left"
-    print(f"  {r['total']:.0f} damage, {r['dps']:.0f} DPS ({dead})")
+    print(f"  {r['total']:.0f} damage, {fight_dps(r):.0f} DPS ({dead})")
     print(f"  {r['attacks']} attacks"
           + (f", {r['phantom_hits']} phantom hits" if r["phantom_hits"] else ""))
     print()
@@ -2274,13 +2282,12 @@ def cmd_optimize(args):
           f"in {time.time() - t0:.1f}s, vs {args.target_hp}hp {args.armor}armor "
           f"{args.mr}mr, {args.duration:g}s at most"
           + (f", budget {args.budget}g" if args.budget else "") + "\n")
-    print(f"  {'#':>3} {'ttk':>6} {'exp':>6} {'dps':>6} {'total':>7} "
+    print(f"  {'#':>3} {'ttk':>6} {'dps':>6} {'total':>7} "
           f"{'gold':>6}  items")
     for n, (ids, sheet, r) in enumerate(results[:args.top], 1):
         names = ", ".join(pool[i]["name"].split()[0] for i in ids)
-        ttk = f"{r['ttk']:.2f}" if r["ttk"] is not None else "-"
-        eff = f"{r['ttk_exp']:.2f}" if r["ttk_exp"] is not None else "-"
-        print(f"  {n:>3} {ttk:>6} {eff:>6} {r['dps']:>6.0f} {r['total']:>7.0f} "
+        ttk = f"{r['ttk_exp']:.2f}" if r["ttk_exp"] is not None else "-"
+        print(f"  {n:>3} {ttk:>6} {fight_dps(r):>6.0f} {r['total']:>7.0f} "
               f"{sheet['gold']:>6}  {names}")
 
     ids, sheet, r = results[0]

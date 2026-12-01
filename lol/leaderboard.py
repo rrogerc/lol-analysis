@@ -25,8 +25,8 @@ def leaderboard_scenarios():
 
 def rank_key(row, scenario):
     """Sort key of a champion's best build, best first, on the numbers its own
-    table shows (a cell keeps them rounded). Against one target: the expected
-    kill time, and for a champion that never kills it the most damage, as
+    table shows (a cell keeps them rounded). Against one target: the kill
+    time, and for a champion that never kills it the most damage, as
     builds.rank_key orders builds. Overall: champions that kill every target
     before those that leave one standing, then the geometric mean of the kill
     times, as builds.overall_key does. What orders one champion's builds
@@ -35,7 +35,7 @@ def rank_key(row, scenario):
     if scenario.get("overall"):
         unkilled = len(row["vs"]) - row["kills"]
         return (unkilled, row["mean"] if row["mean"] is not None else INF)
-    if row["ttk"] is not None:
+    if row["ttkExp"] is not None:
         return (0, row["ttkExp"])
     return (1, -row["total"])
 

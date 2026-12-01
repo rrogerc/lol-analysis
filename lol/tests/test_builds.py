@@ -557,6 +557,14 @@ class TestEngine(unittest.TestCase):
                      armor=80, mr=60, duration=12)
         self.assertIsNotNone(r["ttk"])
         self.assertAlmostEqual(r["ttk_exp"], r["ttk"], places=9)
+        self.assertEqual(builds.fight_dps(r), r["dps"])
+
+    def test_an_executes_dps_is_over_its_expected_kill_time(self):
+        # the fight that ran ends early, on the execute: its DPS would credit
+        # the build with a kill it only gets some of the time
+        on, _ = self.execute_case()
+        self.assertEqual(builds.fight_dps(on), on["total"] / on["ttk_exp"])
+        self.assertLess(builds.fight_dps(on), on["dps"])
 
     def test_effective_ttk_shrinks_execute_advantage(self):
         # Collector's execute must not buy a whole attack cycle: its worth
@@ -1953,11 +1961,17 @@ class TestScenarioCache(unittest.TestCase):
             # the row's own is the squishy one
             self.assertEqual(list(r["vs"]), ["squishy", "bruiser", "tank"])
             v = r["vs"]["squishy"]
-            self.assertEqual((v["ttk"], v["ttkExp"], v["dps"], v["total"]),
-                             (r["ttk"], r["ttkExp"], r["dps"], r["total"]))
+            self.assertEqual((v["ttkExp"], v["dps"], v["total"]),
+                             (r["ttkExp"], r["dps"], r["total"]))
             self.assertEqual(v["breakdown"], r["breakdown"])
             self.assertGreaterEqual(v["loss"], 1.0)
-        ttks = [r["ttk"] for r in d["rows"] if r["ttk"] is not None]
+            # one kill time a fight, the one the build is ranked by, and the
+            # DPS is the damage over it (both rounded here)
+            self.assertNotIn("ttk", r)
+            self.assertNotIn("ttk", v)
+            self.assertAlmostEqual(r["dps"], r["total"] / r["ttkExp"],
+                                   delta=1 + 0.01 * r["dps"])
+        ttks = [r["ttkExp"] for r in d["rows"] if r["ttkExp"] is not None]
         self.assertEqual(ttks, sorted(ttks))
         if ttks:  # rank 1 is the fastest kill: loss 1.0 by definition
             self.assertEqual(d["rows"][0]["vs"]["squishy"]["loss"], 1.0)
@@ -2029,12 +2043,12 @@ class TestScenarioCache(unittest.TestCase):
         full = builds.compute_tier("kayle", "one", builds.cell_paths())[key]["rows"]
         # boots and one item mostly need longer than the 8 to 15 seconds a
         # fight used to get, and every one of them gets there
-        times = [r["ttk"] for r in full]
+        times = [r["ttkExp"] for r in full]
         self.assertNotIn(None, times)
         self.assertGreater(min(times), 8)
         self.assertGreater(statistics.median(times), 15)
         self.assertLess(max(times), builds.FIGHT_LIMIT)
-        self.assertEqual([r["ttkExp"] for r in full], sorted(r["ttkExp"] for r in full))
+        self.assertEqual(times, sorted(times))
         # under a limit half of them miss, a fight the limit ends has no kill
         # time: those builds come after every kill, most damage first
         distinct = sorted(set(times))
@@ -2044,22 +2058,21 @@ class TestScenarioCache(unittest.TestCase):
             cut = builds.compute_tier("kayle", "one", builds.cell_paths())[key]
         self.assertEqual(cut["scenario"]["duration"], limit)
         rows = cut["rows"]
-        kills = [r for r in rows if r["ttk"] is not None]
-        short = [r for r in rows if r["ttk"] is None]
+        kills = [r for r in rows if r["ttkExp"] is not None]
+        short = [r for r in rows if r["ttkExp"] is None]
         self.assertTrue(kills and short)
         self.assertEqual(rows, kills + short)
         # a kill inside the limit is the same fight, in the same place
         strip = lambda r: {k: v for k, v in r.items() if k not in ("rank", "vs", "buyOrder")}
         self.assertEqual([strip(r) for r in kills],
-                         [strip(r) for r in full if r["ttk"] < limit])
+                         [strip(r) for r in full if r["ttkExp"] < limit])
         totals = [r["total"] for r in short]
         self.assertEqual(totals, sorted(totals, reverse=True))
         hp = builds.SCENARIOS[key]["targetHp"]
         for r in short:
-            self.assertIsNone(r["ttkExp"])
             self.assertLess(r["total"], hp)
             own = r["vs"]["tank"]
-            self.assertIsNone(own["ttk"])
+            self.assertIsNone(own["ttkExp"])
             # the time its average damage would have needed: past the limit
             self.assertAlmostEqual(own["killTime"], limit * hp / own["total"], delta=0.05)
             self.assertGreater(own["killTime"], limit)
@@ -2179,6 +2192,41 @@ class TestSimCommand(unittest.TestCase):
         self.assertRegex(cut, r"\(can't kill in [\d.]+s: \d+ hp left\)")
         self.assertNotIn("survive", out + cut)
 
+    # a build with an execute: the fight the engine ran ends at 3.00s, and the
+    # kill time it is ranked at is 3.40s
+    EXECUTE = {"ttk": 3.0, "ttk_exp": 3.4, "ttk_eff": 2.9, "total": 1500.0,
+               "dps": 500.0, "attacks": 5, "phantom_hits": 0, "hp_left": 0.0,
+               "breakdown": {"auto": 1400.0, "execute": 100.0}}
+
+    def test_a_fight_has_one_kill_time_and_its_dps_is_over_it(self):
+        with mock.patch.object(builds, "simulate", return_value=self.EXECUTE):
+            out = self.run_sim()
+        self.assertIn("1500 damage, 441 DPS (target dies at 3.40s)", out)
+        self.assertNotIn("3.00", out)
+
+    def test_optimize_lists_one_kill_time_a_build(self):
+        _, pool = builds.load_items()
+        idx = builds.item_index(pool)
+        ids = [builds.resolve_item(pool, idx, name)
+               for name in ("Berserker's Greaves", "The Collector")]
+        short = dict(self.EXECUTE, ttk=None, ttk_exp=None, ttk_eff=None,
+                     total=960.0, dps=8.0, hp_left=540.0)
+        ranked = {"target": [(ids, {"gold": 4100}, {"target": self.EXECUTE}),
+                             (ids[:1], {"gold": 1100}, {"target": short})]}
+        args = SimpleNamespace(
+            name="kayle", level=16, patch=None, max_order=None, no_ult=False,
+            prestacked=False, pool=None, require=None, budget=None, slots=2,
+            top=15, target_hp=1500, armor=110, mr=60, target_bonus_hp=300,
+            duration=builds.FIGHT_LIMIT)
+        out = io.StringIO()
+        with mock.patch.object(builds, "enumerate_builds", return_value=(ranked, 2)), \
+                redirect_stdout(out):
+            builds.cmd_optimize(args)
+        table = [line.split() for line in out.getvalue().splitlines()[2:5]]
+        self.assertEqual(table[0], ["#", "ttk", "dps", "total", "gold", "items"])
+        self.assertEqual(table[1], ["1", "3.40", "441", "1500", "4100", "Berserker's,", "The"])
+        self.assertEqual(table[2], ["2", "-", "8", "960", "1100", "Berserker's"])
+
 
 class TestOverallRanking(unittest.TestCase):
     """The cross-target 'overall' cell: its sort key, and the tier pass that
@@ -2193,6 +2241,20 @@ class TestOverallRanking(unittest.TestCase):
         # an 8s fight with 500 hp left at 100 DPS: five more seconds
         self.assertAlmostEqual(builds.kill_time(alive, 8), 13.0)
         self.assertIsNone(builds.kill_time(dict(alive, dps=0.0), 8))
+
+    def test_dps_is_the_damage_over_the_kill_time(self):
+        # an execute ends the fight the engine ran (3.0s) sooner than the
+        # kill time the build is ranked at (3.4s): the DPS is over the latter
+        dead = {"ttk": 3.0, "ttk_exp": 3.4, "dps": 500.0, "total": 1500.0}
+        self.assertEqual(builds.fight_dps(dead), 1500.0 / 3.4)
+        # no execute: the engine's own figure
+        self.assertEqual(builds.fight_dps(dict(dead, ttk_exp=3.0)), 500.0)
+        # a target still standing: its damage over the whole limit
+        alive = {"ttk": None, "ttk_exp": None, "dps": 100.0, "total": 800.0}
+        self.assertEqual(builds.fight_dps(alive), 100.0)
+        # dead the instant the fight starts: no rate to give
+        instant = {"ttk": 0.0, "ttk_exp": 0.0, "dps": 0.0, "total": 900.0}
+        self.assertEqual(builds.fight_dps(instant), 0.0)
 
     @staticmethod
     def fight(ttk, eff=None, hp_left=0.0, dps=100.0):
@@ -2266,7 +2328,7 @@ class TestOverallRanking(unittest.TestCase):
                     [round(r["ttk_exp"], 2) if r["ttk_exp"] is not None
                      else None for _, _, r in single])
                 top = d["rows"][0]
-                if top["ttk"] is not None:
+                if top["ttkExp"] is not None:
                     self.assertEqual(top["vs"][sc["target"]]["loss"], 1.0)
         ov = outs["full-overall"]
         self.assertTrue(ov["scenario"]["overall"])
@@ -2284,7 +2346,7 @@ class TestOverallRanking(unittest.TestCase):
             for t in names:
                 self.assertGreaterEqual(r["vs"][t]["loss"], 1.0)
             self.assertEqual(r["kills"],
-                             sum(r["vs"][t]["ttk"] is not None for t in names))
+                             sum(r["vs"][t]["ttkExp"] is not None for t in names))
         # the winner's fights are the same ones its per-target rows report
         best = rows[0]
         for key, t in zip(targets, names):
@@ -2296,7 +2358,7 @@ class TestOverallRanking(unittest.TestCase):
         # is the minimum of the mean over the whole (shared) universe
         for key in targets:
             for r in outs[key]["rows"]:
-                kills = sum(r["vs"][t]["ttk"] is not None for t in names)
+                kills = sum(r["vs"][t]["ttkExp"] is not None for t in names)
                 times = [r["vs"][t]["killTime"] for t in names]
                 self.assertLessEqual((-best["kills"], best["mean"]),
                                      (-kills, round(geo(times), 2) + 0.02))
@@ -2890,7 +2952,7 @@ def _lb_fight(ttk, total=3000, duration=8):
     a kill at `ttk`, or (None) a target that outlived the fight."""
     dps = total / (ttk or duration)
     kill_time = ttk if ttk is not None else round(duration + (5000 - total) / dps, 2)
-    return {"ttk": ttk, "ttkExp": ttk, "killTime": kill_time, "loss": 1.0,
+    return {"ttkExp": ttk, "killTime": kill_time, "loss": 1.0,
             "dps": round(dps), "total": total, "attacks": 3, "breakdown": {"Q": total}}
 
 
@@ -2901,7 +2963,7 @@ def target_row(ttk, total=3000, row_items=("Boots", "Item")):
     return {"rank": 1, "items": list(row_items), "gold": 3000, "ap": 0, "ad": 100,
             "attackSpeed": 1.0, "vs": {"squishy": own, "bruiser": _lb_fight(9.0),
                                        "tank": _lb_fight(None, 4000)},
-            "ttk": own["ttk"], "ttkExp": own["ttkExp"], "ttkEff": own["ttk"],
+            "ttkExp": own["ttkExp"], "ttkEff": own["ttkExp"],
             "dps": own["dps"], "total": own["total"], "attacks": 3,
             "breakdown": own["breakdown"], "buyOrder": list(row_items[1:])}
 
@@ -3110,8 +3172,8 @@ class TestRealCells(unittest.TestCase):
                 self.assertTrue(all(r["kills"] == len(r["vs"]) for r in d["rows"]))
                 keys = [r["mean"] for r in d["rows"]]
             else:
-                self.assertTrue(all(r["ttk"] is not None for r in d["rows"]))
                 keys = [r["ttkExp"] for r in d["rows"]]
+                self.assertNotIn(None, keys)
             self.assertEqual(keys, sorted(keys))
             self.assertEqual([r["rank"] for r in d["rows"]][0], 1)
         # and once every cell is in, the board is complete

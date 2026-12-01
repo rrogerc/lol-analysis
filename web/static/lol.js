@@ -220,7 +220,7 @@ const targetFacts = sc => (sc.targets?.length ? sc.targets : sc.overall ? [] : [
   `${t.target ? t.target[0].toUpperCase() + t.target.slice(1) : "Target"}: ${dummyStats(t)}`);
 // How the overall scenario ranks `who` (builds, champions) across them.
 const overallFact = who =>
-  `Ranked on every target at once, by the geometric mean of expected kill times, ${who} that kill all of them first`;
+  `Ranked on every target at once, by the geometric mean of kill times, ${who} that kill all of them first`;
 
 async function loadScenario() {
   if (!bstate.champion) {
@@ -300,8 +300,10 @@ async function showPending(req) {
   bstate.timer = setTimeout(() => showPending(req), 10000);
 }
 
-const EXPECTED_TITLE = "Ranking metric. Same as kill time unless the build relies on an execute: expected-value crit always lands in the execute window, but real crit only would some of the time, so this blends the executing and non-executing timelines by that probability";
-const MEAN_TITLE = "Ranking metric: the geometric mean of the expected kill times against every target, so each target counts equally in percentage terms. Builds that kill every target rank above builds that leave one standing; a target a build can't kill counts as the time its average damage would have needed.";
+// A kill time is the cell's `ttkExp` wherever the tab shows one: the fight's
+// own time, or for a build with an execute the blend the engine ranks it by.
+const KILL_TIME_TITLE = "Ranking metric. A build that relies on an execute gets the average of its kill time with the execute and without it: expected-value crit always lands in the execute window, but real crit only would some of the time, so the two are weighted by that probability";
+const MEAN_TITLE = "Ranking metric: the geometric mean of the kill times against every target, so each target counts equally in percentage terms. Builds that kill every target rank above builds that leave one standing; a target a build can't kill counts as the time its average damage would have needed.";
 // A dummy's stats, as a scenario's line, the column headings' notes and the
 // breakdown give them. Its bonus health is the share of its HP that comes from
 // items and runes, which Giant Slayer reads (builds.py targetBonusHp).
@@ -309,7 +311,7 @@ const dummyStats = t =>
   `${fmtInt(t.targetHp)} HP` + (t.targetBonusHp != null ? ` (${fmtInt(t.targetBonusHp)} bonus)` : "") +
   `, ${t.armor} armor, ${t.mr} MR`;
 const vsTitle = t =>
-  `The same build's expected kill time against the ${t.target} (${dummyStats(t)}), ` +
+  `The same build's kill time against the ${t.target} (${dummyStats(t)}), ` +
   "and how far behind that target's own best build it is";
 // A fight runs until the dummy dies, up to a time limit every target shares
 // (builds.py FIGHT_LIMIT, each target's `duration`): what a scenario's line
@@ -332,8 +334,8 @@ function cantKillCell(v, t) {
   return td;
 }
 
-// One build's fight against one target: its expected kill time and its
-// distance from the best, or that it can't kill.
+// One build's fight against one target: its kill time and its distance from
+// the best, or that it can't kill.
 function vsCell(r, t) {
   const v = r.vs?.[t.target];
   if (!v) return cell("—");
@@ -497,10 +499,8 @@ function buildColumns(sc) {
     cols.push({ th: "Mean", title: MEAN_TITLE,
                 td: r => cell(r.mean != null ? r.mean.toFixed(2) + "s" : "—") });
   } else {
-    cols.push(
-      { th: "Kill time", td: r => r.ttk != null ? cell(r.ttk.toFixed(2) + "s") : cantKillCell(r, sc) },
-      { th: "Expected", title: EXPECTED_TITLE,
-        td: r => cell(r.ttkExp != null ? r.ttkExp.toFixed(2) + "s" : "—") });
+    cols.push({ th: "Kill time", title: KILL_TIME_TITLE,
+                td: r => r.ttkExp != null ? cell(r.ttkExp.toFixed(2) + "s") : cantKillCell(r, sc) });
     targets.filter(t => t.target !== sc.target).forEach(t =>
       cols.push({ th: `vs ${t.target}`, title: vsTitle(t), td: r => vsCell(r, t) }));
     cols.push({ th: "DPS", td: r => cell(fmtInt(r.dps)) },
@@ -551,7 +551,7 @@ function renderBreakdown(r, sc = bstate.data.scenario, who = "") {
     head.className = "bd-group";
     const b = document.createElement("b");
     b.textContent = `vs ${t.target}`;
-    const fight = v.ttk != null ? `dies at ${v.ttk.toFixed(2)}s` : `${CANT_KILL} within ${fmtDur(t.duration)}`;
+    const fight = v.ttkExp != null ? `kill time ${v.ttkExp.toFixed(2)}s` : `${CANT_KILL} within ${fmtDur(t.duration)}`;
     head.append(b, ` (${dummyStats(t)}) — ` +
       `${fmtInt(v.total)} damage · ${fmtInt(v.dps)} DPS · ${v.attacks} attacks · ${fight}`);
     const entries = Object.entries(v.breakdown);
@@ -621,8 +621,8 @@ function openBoardChampion(slug) {
   setBuildsMode("champion");
 }
 
-const BOARD_TIME_TITLE = "Ranking metric: the expected kill time of the champion's best build against this target (the kill time, unless the build relies on an execute). A champion that can't kill the target within the time limit ranks below every one that does, most damage first.";
-const BOARD_MEAN_TITLE = "Ranking metric: the geometric mean of the best build's expected kill times against every target, so each target counts equally in percentage terms. Champions that kill every target rank above those that leave one standing.";
+const BOARD_TIME_TITLE = "Ranking metric: the kill time of the champion's best build against this target. A champion that can't kill the target within the time limit ranks below every one that does, most damage first.";
+const BOARD_MEAN_TITLE = "Ranking metric: the geometric mean of the best build's kill times against every target, so each target counts equally in percentage terms. Champions that kill every target rank above those that leave one standing.";
 const INSTANT_TITLE = "Dead at 0.00s: this kit lands its whole opening combo in the fight's first instant, with no cast or travel time between the hits. The time — and an overall mean built on it — says more about the kit than about the champion.";
 
 // Whether any of the row's fights ends the instant it starts.
@@ -636,8 +636,8 @@ function boardInstantTag(td) {
   return td;
 }
 
-// A best build's fight against one target: its expected kill time, or that
-// it can't kill.
+// A best build's fight against one target: its kill time, or that it can't
+// kill.
 function boardTimeCell(v, t) {
   if (!v) return cell("—");
   if (v.ttkExp == null) return cantKillCell(v, t);
@@ -685,7 +685,7 @@ function boardColumns(sc) {
   const time = (t, col) => ({ key: `vs-${t.target}`, sort: r => boardTimeSort(r.vs?.[t.target]),
     first: ["fastest", "slowest"], td: r => boardTimeCell(r.vs?.[t.target], t), ...col });
   const vs = t => time(t, { th: `vs ${t.target}`,
-    title: `The same build's expected kill time against the ${t.target} (${dummyStats(t)})` });
+    title: `The same build's kill time against the ${t.target} (${dummyStats(t)})` });
   const cols = [
     { key: "rank", th: "#", title: "Among every champion of this scenario; equal results share a rank. It stays this scenario's rank whichever column orders the table.",
       sort: r => r.rank, first: ["best", "worst"], td: r => cell(String(r.rank)) },
@@ -784,7 +784,7 @@ function renderLeaderboard() {
     scenarioFacts([
       `Level ${sc.level}`,
       ...targetFacts(sc),
-      sc.overall ? overallFact("champions") : "Ranked by expected kill time",
+      sc.overall ? overallFact("champions") : "Ranked by kill time",
       fightLimitNote(sc),
       "Each champion with the best build of its own ranking",
       `Items patch ${bstate.meta.itemsPatch}`,

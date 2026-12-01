@@ -333,15 +333,15 @@ async function checkBuildsFights() {
     { key: "one-squishy", target: "squishy", targetHp: 2800, targetBonusHp: 300, armor: 110, mr: 60, duration: 120 },
     { key: "one-tank", target: "tank", targetHp: 4800, targetBonusHp: 1200, armor: 220, mr: 160, duration: 120 },
   ];
-  const kill = (ttk, total, loss) => ({ ttk, ttkExp: ttk, killTime: ttk, loss, dps: Math.round(total / ttk), total, attacks: 9, breakdown: { auto: total } });
+  const kill = (ttk, total, loss) => ({ ttkExp: ttk, killTime: ttk, loss, dps: Math.round(total / ttk), total, attacks: 9, breakdown: { auto: total } });
   // still standing at the limit: no kill time, and the time its damage would have needed
-  const short = { ttk: null, ttkExp: null, killTime: 131.17, loss: 1.36, dps: 37, total: 4391, attacks: 80, breakdown: { Q: 2391, E: 2000 } };
+  const short = { ttkExp: null, killTime: 131.17, loss: 1.36, dps: 37, total: 4391, attacks: 80, breakdown: { Q: 2391, E: 2000 } };
   const build = (rank, item, vs) => ({ rank, items: ["Berserker's Greaves", item], buyOrder: [item], gold: 4100, ap: 0, ad: 120, attackSpeed: 1.1, vs });
   const fights = [
     { squishy: kill(8.34, 2800, 1), tank: kill(96.5, 4800, 1) },
     { squishy: kill(60.02, 2800, 7.2), tank: short },
   ];
-  const own = (v, row) => ({ ...row, ttk: v.ttk, ttkExp: v.ttkExp, dps: v.dps, total: v.total, attacks: v.attacks, breakdown: v.breakdown });
+  const own = (v, row) => ({ ...row, ttkExp: v.ttkExp, dps: v.dps, total: v.total, attacks: v.attacks, breakdown: v.breakdown });
   const cellFor = target => ({
     champion: "kayle", championName: "Kayle", ranks: { Q: 5, W: 3, E: 5, R: 3 }, buildsEvaluated: 525, itemsPatch: "16.23", kitPatch: "16.16",
     scenario: { ...targets.find(t => t.target === target), label: `One-item build vs ${target}`, tier: "one", slots: 2, level: 16, targets },
@@ -362,10 +362,10 @@ async function checkBuildsFights() {
   const stood = "was still standing after 2 min, the longest a fight runs (4,391 damage dealt)";
 
   await open("one-tank");
-  assert.deepEqual(heads(), ["#", "Build", "Kill time", "Expected", "vs squishy", "DPS", "Damage", "Gold"]);
+  assert.deepEqual(heads(), ["#", "Build", "Kill time", "vs squishy", "DPS", "Damage", "Gold"]);
   assert.deepEqual(texts(), [
-    ["1", "96.50s", "96.50s", "8.34s best", "50", "4,800", "4,100"],
-    ["2", "can't kill", "\u2014", "60.02s +620%", "37", "4,391", "4,100"],
+    ["1", "96.50s", "8.34s best", "50", "4,800", "4,100"],
+    ["2", "can't kill", "60.02s +620%", "37", "4,391", "4,100"],
   ]);
   assert.deepEqual(rows().map(tds => tds[2].title), ["", `The tank ${stood}`], "The cell says what was dealt, and how long the fight ran");
   // what the ranking is, a fact a bullet
@@ -380,26 +380,29 @@ async function checkBuildsFights() {
   ]);
 
   await open("one-squishy");
-  assert.deepEqual(heads(), ["#", "Build", "Kill time", "Expected", "vs tank", "DPS", "Damage", "Gold"]);
+  assert.deepEqual(heads(), ["#", "Build", "Kill time", "vs tank", "DPS", "Damage", "Gold"]);
   assert.deepEqual(texts(), [
-    ["1", "8.34s", "8.34s", "96.50s best", "336", "2,800", "4,100"],
-    ["2", "60.02s", "60.02s", "can't kill", "47", "2,800", "4,100"],
+    ["1", "8.34s", "96.50s best", "336", "2,800", "4,100"],
+    ["2", "60.02s", "can't kill", "47", "2,800", "4,100"],
   ], "Against another target it reads the same, with no distance from the best to give");
-  assert.deepEqual(rows().map(tds => tds[4].title), ["", `The tank ${stood}`]);
-  assert.match(h.queryAll("#btbl thead th")[4].title, /against the tank \(4,800 HP \(1,200 bonus\), 220 armor, 160 MR\), and how far behind/);
+  assert.deepEqual(rows().map(tds => tds[3].title), ["", `The tank ${stood}`]);
+  assert.match(h.queryAll("#btbl thead th")[2].title, /^Ranking metric\. A build that relies on an execute/);
+  assert.match(h.queryAll("#btbl thead th")[3].title, /against the tank \(4,800 HP \(1,200 bonus\), 220 armor, 160 MR\), and how far behind/);
 
   // the selected build's fights, below the table
   const groups = () => h.queryAll("#bd-bars .bd-group").map(el => el.textContent);
   assert.deepEqual(groups(), [
-    "vs squishy (2,800 HP (300 bonus), 110 armor, 60 MR) \u2014 2,800 damage \u00b7 336 DPS \u00b7 9 attacks \u00b7 dies at 8.34s",
-    "vs tank (4,800 HP (1,200 bonus), 220 armor, 160 MR) \u2014 4,800 damage \u00b7 50 DPS \u00b7 9 attacks \u00b7 dies at 96.50s",
+    "vs squishy (2,800 HP (300 bonus), 110 armor, 60 MR) \u2014 2,800 damage \u00b7 336 DPS \u00b7 9 attacks \u00b7 kill time 8.34s",
+    "vs tank (4,800 HP (1,200 bonus), 220 armor, 160 MR) \u2014 4,800 damage \u00b7 50 DPS \u00b7 9 attacks \u00b7 kill time 96.50s",
   ]);
   await h.queryAll("#btbl tbody tr")[1].fire("click");
   assert.equal(groups()[1], "vs tank (4,800 HP (1,200 bonus), 220 armor, 160 MR) \u2014 4,391 damage \u00b7 37 DPS \u00b7 80 attacks \u00b7 can't kill within 2 min");
 
   assert(!/survive|\u2248|undefined|NaN/.test(h.element("view-builds").textContent),
     "Nothing on the tab says survives, or shows an estimated time");
-  assert(!/survive|\u2248/.test([context.MEAN_TITLE, context.BOARD_TIME_TITLE, context.BOARD_MEAN_TITLE, context.EXPECTED_TITLE].join(" ")));
+  assert(!/expected kill/i.test(h.element("view-builds").textContent),
+    "A build has one kill time on the tab, and that is all it is called");
+  assert(!/survive|\u2248/.test([context.MEAN_TITLE, context.BOARD_TIME_TITLE, context.BOARD_MEAN_TITLE, context.KILL_TIME_TITLE].join(" ")));
   ++passedSuites;
 }
 
@@ -493,7 +496,7 @@ async function checkBuildsLeaderboard() {
     { key: "full-tank", target: "tank", targetHp: 4800, armor: 220, mr: 160, duration: 120 },
   ];
   const fight = (ttk, extra = {}) => ({
-    ttk, ttkExp: ttk, killTime: ttk, dps: ttk ? Math.round(3000 / ttk) : 0,
+    ttkExp: ttk, killTime: ttk, dps: ttk ? Math.round(3000 / ttk) : 0,
     total: 3000, attacks: 3, breakdown: { Q: 3000 }, ...extra,
   });
   const champ = (rank, champion, championName, times, extra = {}) => ({
@@ -504,7 +507,7 @@ async function checkBuildsLeaderboard() {
       squishy: fight(times[0]),
       bruiser: fight(times[1]),
       // null: the time limit ended the fight with the tank still standing
-      tank: times[2] == null ? fight(null, { ttkExp: null, killTime: 140.49, total: 4100 }) : fight(times[2]),
+      tank: times[2] == null ? fight(null, { killTime: 140.49, total: 4100 }) : fight(times[2]),
     },
     ...extra,
   });
@@ -517,7 +520,7 @@ async function checkBuildsLeaderboard() {
       [2, "leesin", "Lee Sin", [0.75, 3.5, null]],
       [4, "kayle", "Kayle", [1.07, 2.76, 4.46]],
     ].map(([rank, slug, name, times]) => champ(rank, slug, name, times, {
-      ttk: times[0], ttkExp: times[0], dps: times[0] ? Math.round(3000 / times[0]) : 0, total: 3000,
+      ttkExp: times[0], dps: times[0] ? Math.round(3000 / times[0]) : 0, total: 3000,
     })),
   };
   const overall = {
@@ -566,7 +569,7 @@ async function checkBuildsLeaderboard() {
   assert.deepEqual(facts().slice(0, 8), [
     "Level 16",
     ...dummies,
-    "Ranked by expected kill time",
+    "Ranked by kill time",
     "Fights run to the kill, 2 min at most",
     "Each champion with the best build of its own ranking",
     "Items patch 16.18",
@@ -600,7 +603,7 @@ async function checkBuildsLeaderboard() {
   assert.equal(body()[0].children[6].title, INSTANT_TITLE);
   assert.deepEqual(facts().slice(1, 6), [
     ...dummies,
-    "Ranked on every target at once, by the geometric mean of expected kill times, champions that kill all of them first",
+    "Ranked on every target at once, by the geometric mean of kill times, champions that kill all of them first",
     "Fights run to the kill, 2 min at most",
   ]);
   bstate.scenario = "full-squishy";
@@ -634,7 +637,7 @@ async function checkBuildsLeaderboard() {
   show(squishy);
   assert.deepEqual(head().map(th => th.children[0]?.tag === "button"), [true, true, false, true, true, true, true, true, true]);
   assert.deepEqual(ariaSort(), ["ascending", "", "", "", "", "", "", "", ""]);
-  assert.match(head()[5].title, /^The same build's expected kill time against the tank/);
+  assert.match(head()[5].title, /^The same build's kill time against the tank/);
 
   element("bboard-wrap").scrollTop = 250;
   calls.length = 0;
