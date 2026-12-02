@@ -67,7 +67,11 @@ cast (below), and in `on_event` always move that ready time forward (or set a
 flag) before returning.
 
 The opening: the engine calls `cast_r` at t = 0 (it has already primed
-Spellblade and delayed the first attack by 0.25 s). An ult whose damage comes
+Spellblade and delayed the first attack by 0.25 s, or by
+`abilities.R.castTimeS` where a kit states one there). Every build is also
+fought with the ult never pressed, and ranked on the two fights together: in
+that fight `cast_r` is never called, so nothing of the ult may happen without
+it. An ult whose damage comes
 after a delay the sources state schedules its own event. `cast_r` may also do
 nothing and leave the ult to a later event: casts cost time (below), so an ult
 with a long cast time or a channel that holds everything else is usually

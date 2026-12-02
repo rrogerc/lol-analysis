@@ -181,3 +181,51 @@ and both replay bit for bit. The generator still fights at its own levels
 every fight against them will move for that reason alone: replay the old
 fixtures against the new engine first, as above, to tell that apart from the
 change being made.
+
+Regenerated on 2026-12-01 for two deliberate model changes in one commit, at
+the fixtures' own item patch (`--patch 16.18`), both about what an ultimate
+costs a fight (Roger's call):
+
+- The ult a fight opens with holds the first attack for its own cast time,
+  `abilities.R.castTimeS`, where the engine had charged every one the flat
+  0.25 s lockout. The four kits here state theirs from the wiki and Riot's
+  `mCastTime`: Divine Judgment 0.5 s (and Radiant Blast now waits for that
+  cast to end, where it went out inside it), Riftwalk 0.25 s, Hemoplague and
+  Spray and Pray none. A kit that states none keeps the flat lockout.
+- A build is ranked on two fights against each target, the ult pressed at
+  the opening and never pressed (`builds.simulate_both`). With the ult up it
+  takes the better of the two; that counts for the share of fights the ult
+  is up for (`builds.ULT_UP` at its cooldown after the build's haste) and
+  the fight without it for the rest. `simulate` itself, one fight, is as it
+  was, and `engine-fights.json` still pins it; `enumerate.json`'s rows now
+  carry what `simulate_both` returns for each target, both fights included,
+  which is why the file went from 6.7 MB to 15.4 MB.
+
+Before regenerating, the old fixtures were replayed against the new engine
+and kits to see how far the first change reached: **3,323 of
+`engine-fights.json`'s 5,452 cases moved, every one of them a fight that
+opens with the ult** (Kayle 1,118 of 1,233, Twitch 1,128 of 1,233, Vladimir
+1,077 of 1,228). All 520 fights without the ult came out byte for byte the
+same, and so did all 1,368 of Kassadin's, whose 0.25 s is what the engine
+already charged. The 371 ult fights of the other three that held are 288
+stop-after variants cut off before the kill either way and 83 full fights
+the shifted opening changes nothing in: 82 against `wall`, where the same
+hits land inside its 20 s either way, and one of Twitch's against the tank,
+which ends on the same tick. Sheets, merged effects and ranks did not move.
+
+The new files differ from the old ones for two more reasons, neither a
+change to the engine, both foretold above. The generator takes its three
+scenario targets from `builds.SCENARIOS`, which got measured dummies on
+2026-11-27 (2,750/125/65, 3,400/175/95 and 5,000/275/140, with 450, 950 and
+2,600 bonus health), so every fight against them moved for that alone. And
+Actualizer is back in the pool, which now has 76 items: the random and
+coverage builds are drawn from it, so Kayle, Twitch and Kassadin fight
+different builds than before (11, 11 and 12 of theirs are in both files;
+Vladimir's manaless pool did not change, and all 126 of his are). The new
+`engine-fights.json` holds 515 builds in 5,497 cases (129 Kayle, 126
+Vladimir, 129 Twitch, 131 Kassadin): the four hand-picked Actualizer builds
+are back, and the three champions that can buy it have a coverage build
+more each. Of the fights the two files share, those against `tiny` and
+`wall`, whose targets the generator owns, are identical wherever the model
+did not move: Vladimir's 52 without the ult and Kassadin's 24. All five
+enumeration runs changed: their rows have a new shape.

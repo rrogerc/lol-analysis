@@ -121,6 +121,9 @@ pub struct Ability {
     pub ticks: Option<i64>,
     pub tick_s: Option<f64>,
     pub delay_s: Option<f64>,
+    /// How long the cast keeps the champion from attacking. Only the ult's
+    /// is read here, for the cast the engine opens a fight with.
+    pub cast_time_s: Option<f64>,
     pub amp_pct: Option<f64>,
     // Twitch: Ambush's steroid, Venom Cask's stacks and cloud, Contaminate's
     // per-stack halves and the stacks it waits for, Spray and Pray's bonus AD
@@ -389,6 +392,9 @@ fn parse_ability(d: Option<Bound<'_, PyDict>>) -> PyResult<Ability> {
     }
     if has(&d, "delayS")? {
         ab.delay_s = Some(reqf(&d, "delayS")?);
+    }
+    if has(&d, "castTimeS")? {
+        ab.cast_time_s = Some(reqf(&d, "castTimeS")?);
     }
     if has(&d, "ampPct")? {
         ab.amp_pct = Some(reqf(&d, "ampPct")?);

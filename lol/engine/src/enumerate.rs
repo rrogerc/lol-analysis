@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::fight::{FightResult, Opts, Sim, Target};
+use crate::fight::{rank_key, FightResult, Opts, Sim, Target, UltUp};
 use crate::fsum::geo_mean;
 use crate::fx::{Fx, ItemFx};
 use crate::kit::Kit;
@@ -341,10 +341,13 @@ impl Block<'_> {
                     stop = pymax(tb[i].0, room.exp()) * PRUNE_SLACK;
                 }
             }
-            let r = sim.fight(tg, Opts { use_ult: ctx.use_ult, prestacked: ctx.prestacked,
-                                        stop_after: stop, breakdown: false, blend: true },
-                              &mut self.dmg_log)
-                .map_err(PyValueError::new_err)?;
+            // both fights, with the ult and without it: what the pair ranks
+            // as is this build's fight against the target from here on
+            let r = sim.fight_both(tg, Opts { use_ult: ctx.use_ult, prestacked: ctx.prestacked,
+                                             stop_after: stop, breakdown: false, blend: true },
+                                   &ctx.ult_up, &mut self.dmg_log)
+                .map_err(PyValueError::new_err)?
+                .map(|both| both.rank);
             match &r {
                 None => {
                     // cut: off this target's list and the overall
@@ -419,6 +422,8 @@ pub struct Ctx {
     ranks: Ranks,
     kit: Kit,
     use_ult: bool,
+    /// how often the ult is up when a fight starts, by its cooldown
+    ult_up: UltUp,
     prestacked: bool,
     // the pool, one array per field, indexed by dense item index
     id_of: Vec<u32>,
@@ -466,13 +471,6 @@ fn kill_time(r: &FightResult, duration: f64) -> Option<f64> {
         Some(duration + r.hp_left / r.dps)
     } else {
         None
-    }
-}
-
-fn rank_key(r: &FightResult) -> [f64; 3] {
-    match r.ttk {
-        Some(_) => [0.0, r.ttk_exp.unwrap(), r.ttk_eff.unwrap()],
-        None => [1.0, INF, -r.total],
     }
 }
 
@@ -623,7 +621,8 @@ impl Ctx {
            items: &Bound<'_, PyDict>, groups: &Bound<'_, PyDict>, caps: &Bound<'_, PyDict>,
            targets: &Bound<'_, PyAny>, overall: Option<String>, keep: usize, budget: Option<i64>,
            required: Vec<u32>, free: Vec<u32>, boots: Vec<u32>, partitions: &Bound<'_, PyAny>,
-           energized: Vec<u32>, order: &Bound<'_, PyDict>, use_ult: bool, prestacked: bool)
+           energized: Vec<u32>, order: &Bound<'_, PyDict>, use_ult: bool, prestacked: bool,
+           ult_up: Vec<(f64, f64)>)
         -> PyResult<Ctx> {
         let ranks = Ranks { q: reqi(ranks, "Q")?, w: reqi(ranks, "W")?, e: reqi(ranks, "E")?,
                             r: reqi(ranks, "R")? };
@@ -810,6 +809,7 @@ impl Ctx {
             ranks,
             kit: Kit::from_py(kit)?,
             use_ult,
+            ult_up: UltUp::new(ult_up).map_err(PyValueError::new_err)?,
             prestacked,
             id_of,
             dense_of,
@@ -1013,6 +1013,28 @@ impl Ctx {
             })
             .collect()
     }
+}
+
+/// A pair of fights as builds.simulate_both hands it on: what the pair ranks
+/// as, in a fight's keys (the ones a ranking reads), then the two fights.
+pub fn both_to_py<'py>(py: Python<'py>, b: &crate::fight::Both) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    let f = &b.rank;
+    d.set_item("total", f.total)?;
+    d.set_item("dps", f.dps)?;
+    d.set_item("ttk", f.ttk)?;
+    d.set_item("ttk_eff", f.ttk_eff)?;
+    d.set_item("ttk_exp", f.ttk_exp)?;
+    d.set_item("hp_left", f.hp_left)?;
+    d.set_item("ult_share", b.share)?;
+    d.set_item("ult_pressed", b.pressed)?;
+    for (key, fight) in [("ult", &b.ult), ("no_ult", &b.no_ult)] {
+        match fight {
+            Some(f) => d.set_item(key, fight_to_py(py, f)?)?,
+            None => d.set_item(key, py.None())?,
+        }
+    }
+    Ok(d)
 }
 
 pub fn fight_to_py<'py>(py: Python<'py>, f: &FightResult) -> PyResult<Bound<'py, PyDict>> {

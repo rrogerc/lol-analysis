@@ -12,7 +12,8 @@ The numbers (the sheet, the fight, the enumeration's inner loop) are computed
 by the compiled engine in lol/engine/ (Rust, imported as lol.lol_engine; build
 it with web/ops/build-engine.sh). This module keeps the data, the parent side
 of the enumeration, the cache and the CLI, and wraps the engine's entry points
-with the Python-facing contracts (resolve_stats, simulate, enumerate_builds).
+with the Python-facing contracts (resolve_stats, simulate, simulate_both,
+enumerate_builds).
 The fixtures under lol/data/builds/golden pin the engine's output bit for bit.
 
 Data sources: the rule everywhere is that ddragon (Riot, patch-versioned) is
@@ -701,7 +702,11 @@ def resolve_stats(champ, level, item_ids, pool, effects=None, kit=None):
 # to preserve build RANKING, not absolute DPS):
 # - crit is expected value, no RNG anywhere
 # - projectiles land instantly; the target never moves or acts
-# - every ability cast has a flat 0.25s lockout that delays the next auto
+# - every ability cast has a flat 0.25s lockout that delays the next auto;
+#   the ult a fight opens with holds it for the ult's own cast time instead
+#   (a kit's R.castTimeS), and the clock runs from that press
+# - a build fights every target twice, pressing the ult at the opening and
+#   never pressing it, and is ranked on the two together (simulate_both)
 # - an attack reset (Kayle E) lands its empowered attack after one windup
 # - stacking buffs (Zeal, Seething, Terminus) never expire mid-fight
 # - range-scaled amps (Hexoptics) assume every attack is made at max range
@@ -779,6 +784,59 @@ def simulate(sheet, kit, fx, level, ranks, target_hp, target_armor, target_mr,
                                breakdown, _blend)
 
 
+# ULT_UP is how often an ultimate is up when a fight starts, by its cooldown
+# in seconds: (cooldown, share of fights), a straight line between two
+# points and the last share past the end. Measured on 7.9k Master+ solo
+# queue games (the lol-quant timelines, the four newest files of each of
+# six platforms on 2026-12-01), 617k fights. A player's fights are the kills
+# they take part in as killer, assist or victim; kills at most 15 s apart
+# are one fight, which starts at its first. The ult is pressed at the first
+# fight it is up for, and is down for its cooldown from that fight's start.
+# The fights are 108 s apart on average, but they come more evenly than
+# chance would space them: a cooldown that long is up for 59% of them, not
+# half.
+#   level       10    13    15    17    18
+#    60 s      79%   78%   78%   76%   75%
+#    80 s      70%   69%   69%   69%   69%
+#   120 s      55%   54%   54%   55%   55%
+#   160 s      46%   45%   45%   45%   45%
+# The levels builds are fought at (ITEM_LEVELS) are within 6 points of each
+# other at every cooldown, and within 2 from 80 s on, so one table serves
+# every size. Calling kills up to 30 s apart one fight raises the shares by
+# 5 to 9 points between 60 s and 160 s. It is the most an ult can be up:
+# one burnt on a fight nobody died in, or held through one, is up for fewer
+# of the fights that count.
+ULT_UP = ((15, 1.0), (20, 0.96), (25, 0.93), (30, 0.91), (40, 0.86),
+          (50, 0.82), (60, 0.78), (70, 0.73), (80, 0.69), (90, 0.65),
+          (100, 0.61), (120, 0.55), (140, 0.49), (160, 0.45), (180, 0.41),
+          (200, 0.38), (240, 0.34), (300, 0.28))
+
+
+def simulate_both(sheet, kit, fx, level, ranks, target_hp, target_armor,
+                  target_mr, duration, use_ult=True, prestacked=False,
+                  target_bonus_hp=0.0, stop_after=INF, breakdown=True,
+                  ult_up=ULT_UP):
+    """A build's two fights vs a stat dummy and what they rank as together:
+    `ult`, the ultimate pressed at the opening, where its cast time comes
+    before anything else, and `no_ult`, never pressed (each as simulate
+    returns one; `ult` is None without a rank in it, or with `use_ult`
+    off). When the ult is up the build takes the better of the two
+    (`ult_pressed`: pressing it wins), so an ult that only costs its cast
+    time is not pressed. That counts for `ult_share` of fights, the share
+    the ult is up for (`ult_up` at its cooldown after the build's haste),
+    and the fight without it for the rest. The keys a ranking reads (`ttk`,
+    `ttk_exp`, `ttk_eff`, `total`, `dps`, `hp_left`) are the pair's: kill
+    times mix as a weighted geometric mean, damage as a plain one, and a
+    build has to kill both ways to count as a kill. None if the pair's kill
+    time is past `stop_after`, which bounds the pair and not either fight;
+    a pair inside the bound may then come back without the fight the bound
+    made moot (the enumerator only reads the pair's keys)."""
+    return lol_engine.simulate_both(
+        sheet, kit, fx, level, ranks, target_hp, target_armor, target_mr,
+        duration, [tuple(p) for p in ult_up], use_ult, prestacked,
+        target_bonus_hp, stop_after, breakdown)
+
+
 # ---------------------------------------------------------------------------
 # web API: the preset scenarios the dashboard shows
 # ---------------------------------------------------------------------------
@@ -791,7 +849,8 @@ def simulate(sheet, kit, fx, level, ranks, target_hp, target_armor, target_mr,
 # overall_key). Five tiers ship, one per build size: the full build and the
 # four smaller sizes below, each at the level and against the dummies of
 # its size (ITEM_LEVELS, TARGET_STATS), which its overall cell weighs as
-# players' damage is split between them (TARGET_WEIGHTS).
+# players' damage is split between them (TARGET_WEIGHTS). A fight against a
+# target is two, with the ultimate and without it (simulate_both, ULT_UP).
 # targetBonusHp: the item/rune share of the dummy's HP (drives Giant Slayer)
 # weight: the target's share of the tier's overall ranking
 # duration: the fight's time limit, in seconds (FIGHT_LIMIT for every target)
@@ -1204,9 +1263,10 @@ def cached_scenario(slug, key, paths=None):
 
 
 def kill_time(r, duration):
-    """The expected kill time of one fight, extended past its time limit for
-    a dummy still standing then: the time the fight's average DPS would have
-    needed. None if the build dealt no damage at all."""
+    """The expected kill time of one fight, or of the two a build has
+    against a target (simulate_both), extended past the time limit for a
+    dummy still standing then: the time the average DPS would have needed.
+    None if the build dealt no damage at all."""
     if r["ttk"] is not None:
         return r["ttk_exp"]
     return duration + r["hp_left"] / r["dps"] if r["dps"] > 0 else None
@@ -1270,19 +1330,35 @@ def overall_key(rs, targets):
     return (unkilled, geo_mean(times, weights), geo_mean(effs, weights))
 
 
+def _one_fight(r):
+    """One fight's numbers as a row keeps them: `ttkExp` is its kill time
+    (None: the target outlived the fight) and `dps` the damage over it."""
+    return {
+        "ttkExp": round(r["ttk_exp"], 2) if r["ttk_exp"] is not None else None,
+        "dps": round(fight_dps(r)), "total": round(r["total"]),
+        "attacks": r["attacks"],
+        "breakdown": {k: round(v) for k, v in r["breakdown"].items()},
+    }
+
+
 def _fight_row(r, duration, best):
-    """One fight's numbers for a row's `vs` map. `ttkExp` is its kill time,
-    the only one a cell keeps (None: the target outlived the fight), and
-    `dps` the damage over it. `loss` is the kill time as a multiple of the
-    target's best build's (1.0 = as good as it gets)."""
+    """A build's fights against one target (simulate_both) for a row's `vs`
+    map. `ttkExp` is the kill time the two rank as together, the only one a
+    cell keeps (None: the target outlived a fight), and `dps` the damage
+    over it. `loss` is the kill time as a multiple of the target's best
+    build's (1.0 = as good as it gets). `noUlt` and `ult` are the two fights
+    (`ult` None: no ultimate yet), `ultShare` the share of fights the
+    ultimate is up for and `ultPressed` whether pressing it then beats
+    holding it."""
     kt = kill_time(r, duration)
     return {
         "ttkExp": round(r["ttk_exp"], 2) if r["ttk_exp"] is not None else None,
         "killTime": round(kt, 2) if kt is not None else None,
         "loss": round(kt / best, 4) if kt is not None and best else None,
         "dps": round(fight_dps(r)), "total": round(r["total"]),
-        "attacks": r["attacks"],
-        "breakdown": {k: round(v) for k, v in r["breakdown"].items()},
+        "ultShare": round(r["ult_share"], 2), "ultPressed": r["ult_pressed"],
+        "noUlt": _one_fight(r["no_ult"]),
+        "ult": _one_fight(r["ult"]) if r["ult"] else None,
     }
 
 
@@ -1330,11 +1406,11 @@ def stage_times(champ, kit, pool, effects, ids, targets):
             sheet = resolve_stats(champ, level, build, pool, effects, kit=kit)
             fx = merge_effects(build, effects)
             out[frozenset(owned)] = {
-                key: kill_time(simulate(sheet, kit, fx, level, ranks,
-                                        t["targetHp"], t["armor"], t["mr"],
-                                        t["duration"],
-                                        target_bonus_hp=t["targetBonusHp"],
-                                        breakdown=False), t["duration"])
+                key: kill_time(simulate_both(sheet, kit, fx, level, ranks,
+                                             t["targetHp"], t["armor"], t["mr"],
+                                             t["duration"],
+                                             target_bonus_hp=t["targetBonusHp"],
+                                             breakdown=False), t["duration"])
                 for key, t in stage.items()}
     return out
 
@@ -1390,10 +1466,12 @@ def compute_tier(slug, tier, paths, log=None):
     targets, in one pass) and write every cell of the tier to its path in
     `paths` (cell_paths()): through a temp file and rename, so a killed run
     can never leave a truncated file, then retiring the cell's older
-    generations. Returns {key: payload}. Every row carries the build's fight
-    against every target of the tier under `vs`; per-target cells also keep
-    their own fight's numbers flat, and the overall cell adds `mean` (the
-    weighted geometric mean it is ranked by) and `kills`."""
+    generations. Returns {key: payload}. Every row carries the build's
+    fights against every target of the tier under `vs` (_fight_row: the two
+    of each, with the ultimate and without it, and what they rank as);
+    per-target cells also keep their own target's ranking numbers flat, and
+    the overall cell adds `mean` (the weighted geometric mean it is ranked
+    by) and `kills`."""
     import time
     t0 = time.time()
     keys = tier_scenarios(tier)
@@ -1466,8 +1544,6 @@ def compute_tier(slug, tier, paths, log=None):
                     "ttkEff": (round(r["ttk_eff"], 3)
                                if r["ttk_eff"] is not None else None),
                     "dps": round(fight_dps(r)), "total": round(r["total"]),
-                    "attacks": r["attacks"],
-                    "breakdown": {s: round(v) for s, v in r["breakdown"].items()},
                 })
             if n <= BUY_ORDER_ROWS:
                 row["buyOrder"] = buy_names(ids, key)
@@ -1767,23 +1843,10 @@ def sim_setup(args):
     return champ, patch, pool, ids, effects, sheet, kit
 
 
-def cmd_sim(args):
-    champ, patch, pool, ids, effects, sheet, kit = sim_setup(args)
-    ranks = skill_ranks(args.level, kit_max_order(kit, args.max_order))
-    fx = merge_effects(ids, effects)
-    r = simulate(sheet, kit, fx, args.level, ranks,
-                 args.target_hp, args.armor, args.mr, args.duration,
-                 use_ult=not args.no_ult, prestacked=args.prestacked,
-                 target_bonus_hp=args.target_bonus_hp)
-
-    print(f"{champ['dd']['name']} lvl {args.level} "
-          f"(Q{ranks['Q']} W{ranks['W']} E{ranks['E']} R{ranks['R']}): "
-          f"vs {args.target_hp}hp {args.armor}armor {args.mr}mr, {args.duration:g}s at most")
-    if sheet["items"]:
-        print(f"Items ({sheet['gold']}g): {', '.join(sheet['items'])}")
-    print()
+def _print_fight(r, duration):
+    """One fight, as `sim` and `optimize` print it."""
     dead = f"target dies at {r['ttk_exp']:.2f}s" if r["ttk_exp"] is not None else \
-           f"can't kill in {args.duration:g}s: {r['hp_left']:.0f} hp left"
+           f"can't kill in {duration:g}s: {r['hp_left']:.0f} hp left"
     print(f"  {r['total']:.0f} damage, {fight_dps(r):.0f} DPS ({dead})")
     print(f"  {r['attacks']} attacks"
           + (f", {r['phantom_hits']} phantom hits" if r["phantom_hits"] else ""))
@@ -1791,6 +1854,41 @@ def cmd_sim(args):
     for src, dmg in r["breakdown"].items():
         bar = "#" * int(round(dmg / r["total"] * 40))
         print(f"  {src:<12} {dmg:>8.0f}  {dmg / r['total'] * 100:>5.1f}%  {bar}")
+
+
+def _print_fights(r, duration):
+    """A build's fights against one target (simulate_both): what the two
+    rank as, then each. A build without an ultimate has only the one."""
+    if r["ult"] is None:
+        _print_fight(r["no_ult"], duration)
+        return
+    ranked = (f"Ranked at {r['ttk_exp']:.2f}s" if r["ttk_exp"] is not None
+              else f"Ranked as unable to kill in {duration:g}s")
+    press = ("pressing it is the better fight" if r["ult_pressed"]
+             else "pressing it is no better, so it is held")
+    print(f"{ranked}: R is up for {r['ult_share'] * 100:.0f}% of fights, and {press}.")
+    for label, fight in (("R pressed at the opening", r["ult"]),
+                         ("R not pressed", r["no_ult"])):
+        print(f"\n{label}:")
+        _print_fight(fight, duration)
+
+
+def cmd_sim(args):
+    champ, patch, pool, ids, effects, sheet, kit = sim_setup(args)
+    ranks = skill_ranks(args.level, kit_max_order(kit, args.max_order))
+    fx = merge_effects(ids, effects)
+    r = simulate_both(sheet, kit, fx, args.level, ranks,
+                      args.target_hp, args.armor, args.mr, args.duration,
+                      use_ult=not args.no_ult, prestacked=args.prestacked,
+                      target_bonus_hp=args.target_bonus_hp)
+
+    print(f"{champ['dd']['name']} lvl {args.level} "
+          f"(Q{ranks['Q']} W{ranks['W']} E{ranks['E']} R{ranks['R']}): "
+          f"vs {args.target_hp}hp {args.armor}armor {args.mr}mr, {args.duration:g}s at most")
+    if sheet["items"]:
+        print(f"Items ({sheet['gold']}g): {', '.join(sheet['items'])}")
+    print()
+    _print_fights(r, args.duration)
     if sheet["uncovered"]:
         print("\nNot modeled: " + "; ".join(sheet["uncovered"]))
 
@@ -2083,7 +2181,8 @@ def _engine_ctx(ctx):
         targets, ctx["overall"], ctx["keep"], ctx["budget"],
         list(ctx["required"]), list(ctx["free"]), list(BOOTS),
         (ctx["classes"][False], ctx["classes"][True]), sorted(ctx["energized"]),
-        dict(ctx["order"]), ctx["use_ult"], ctx["prestacked"])
+        dict(ctx["order"]), ctx["use_ult"], ctx["prestacked"],
+        [tuple(p) for p in ctx["ult_up"]])
 
 
 def _enum_task(ctx, task):
@@ -2130,12 +2229,16 @@ def _enum_blocks(n_free, sizes):
 def enumerate_builds(champ, pool, effects, kit, level, ranks, targets,
                      budget=None, slots=DEFAULT_SLOTS, required=(),
                      candidates=None, use_ult=True, prestacked=False, keep=500,
-                     overall=None, seeds=(), log=None, workers=None, patch=None):
+                     overall=None, seeds=(), log=None, workers=None, patch=None,
+                     ult_up=ULT_UP):
     """Rank every boots + item combination against each target in one pass.
     A build is `slots` items, boots included, or fewer under a `budget`.
     `targets` is {key: scenario-shaped dict: targetHp, armor, mr,
     duration, targetBonusHp, and optionally the `weight` it has on the
-    overall list}. Returns ({key: results}, count): per target
+    overall list}. A fight against a target is the build's two, with the
+    ultimate and without it, ranked as one (simulate_both; `ult_up` is how
+    often the ultimate is up, and `use_ult` off a build that never has
+    one). Returns ({key: results}, count): per target
     the top-`keep` (ids, sheet, {target key: fight result}) best-first by
     rank_key, plus, with `overall` set, a list under that key ranked by
     overall_key across every target; and how many builds were ranked (boots
@@ -2168,6 +2271,7 @@ def enumerate_builds(champ, pool, effects, kit, level, ranks, targets,
         champ=champ, pool=pool, effects=effects, kit=kit, level=level,
         ranks=ranks, targets=dict(targets), overall=overall, budget=budget,
         required=list(required), free=free, use_ult=use_ult,
+        ult_up=ult_up,
         prestacked=prestacked, keep=keep, groups=_groups, caps=_caps,
         classes=boots_partitions(pool, effects, kit),
         order=_enum_order(free, required),
@@ -2292,11 +2396,12 @@ def enumerate_builds(champ, pool, effects, kit, level, ranks, targets,
             if id(rs) not in fought:
                 fx = merge_effects(ids, effects)
                 fought[id(rs)] = {
-                    t: simulate(sheets[t_ids], kit, fx, level, ranks,
-                                sc["targetHp"], sc["armor"], sc["mr"],
-                                sc["duration"], use_ult=use_ult,
-                                prestacked=prestacked,
-                                target_bonus_hp=sc.get("targetBonusHp", 0.0))
+                    t: simulate_both(sheets[t_ids], kit, fx, level, ranks,
+                                     sc["targetHp"], sc["armor"], sc["mr"],
+                                     sc["duration"], use_ult=use_ult,
+                                     prestacked=prestacked,
+                                     target_bonus_hp=sc.get("targetBonusHp", 0.0),
+                                     ult_up=ult_up)
                     for t, sc in targets.items()}
             rows.append((ids, sheets[t_ids], fought[id(rs)]))
         lists[k] = rows
@@ -2340,8 +2445,7 @@ def cmd_optimize(args):
 
     ids, sheet, r = results[0]
     print(f"\nBest: {', '.join(pool[i]['name'] for i in ids)}")
-    for src, dmg in r["breakdown"].items():
-        print(f"  {src:<12} {dmg:>8.0f}  {dmg / r['total'] * 100:>5.1f}%")
+    _print_fights(r, args.duration)
 
 
 def cmd_items(args):

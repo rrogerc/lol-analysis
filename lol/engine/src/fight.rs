@@ -3,7 +3,7 @@
 //! floating-point operation happens in the same order with the same
 //! operands (the fixtures under data/builds/golden pin that).
 
-use crate::fsum::fsum;
+use crate::fsum::{fsum, geo_mean};
 use crate::fx::*;
 use crate::kit::Kit;
 use crate::num::*;
@@ -59,6 +59,130 @@ pub struct FightResult {
     /// (source, damage) best-first, ties in first-dealt order — the
     /// Python breakdown dict's order.
     pub breakdown: Vec<(SourceId, f64)>,
+}
+
+/// How often an ultimate is up when a fight starts, by its cooldown in
+/// seconds: builds.py's ULT_UP, measured from the timelines. Between two
+/// points the share is a straight line; outside them it is the end's.
+#[derive(Clone, Debug, Default)]
+pub struct UltUp {
+    pts: Vec<(f64, f64)>,
+}
+
+impl UltUp {
+    /// `pts` is [(cooldown, share), ...], cooldowns strictly ascending. An
+    /// empty table is an ult that is always up.
+    pub fn new(pts: Vec<(f64, f64)>) -> Result<UltUp, String> {
+        for (i, &(cd, share)) in pts.iter().enumerate() {
+            if !(0.0..=1.0).contains(&share) || !cd.is_finite()
+                || (i > 0 && cd <= pts[i - 1].0) {
+                return Err(format!("the ult-up table needs ascending cooldowns and shares \
+                                    between 0 and 1, not ({cd}, {share})"));
+            }
+        }
+        Ok(UltUp { pts })
+    }
+
+    pub fn share(&self, cd: f64) -> f64 {
+        let pts = &self.pts;
+        let Some(&(x_last, y_last)) = pts.last() else { return 1.0 };
+        if cd <= pts[0].0 {
+            return pts[0].1;
+        }
+        if cd >= x_last {
+            return y_last;
+        }
+        let i = pts.partition_point(|&(x, _)| x <= cd);
+        let ((x0, y0), (x1, y1)) = (pts[i - 1], pts[i]);
+        y0 + (y1 - y0) * (cd - x0) / (x1 - x0)
+    }
+}
+
+/// A build's two fights against one target, the ult pressed at the opening
+/// and never pressed, and what the two rank as together (`Prep::fight_both`).
+#[derive(Clone, Debug)]
+pub struct Both {
+    /// What the pair ranks as, in a fight's shape so that every ranking
+    /// function reads it as it reads one fight. Its `attacks` and
+    /// `phantom_hits` are the fight's without the ult and its breakdown is
+    /// empty: the two fights carry their own.
+    pub rank: FightResult,
+    /// `None` when there is no ult to press, or when a bound made the fight
+    /// moot before it was over (the enumerator's; a full pass has both).
+    pub ult: Option<FightResult>,
+    pub no_ult: Option<FightResult>,
+    /// The share of fights the ult is up for.
+    pub share: f64,
+    /// Whether pressing it beats holding it: the fight with the ult up is
+    /// the better of the two.
+    pub pressed: bool,
+}
+
+/// Sort key of one fight, best first: builds.py's `rank_key`. A kill ranks
+/// on its expected time, then on the interpolated one; a dummy left standing
+/// comes after every kill, most damage first.
+pub fn rank_key(r: &FightResult) -> [f64; 3] {
+    match r.ttk {
+        Some(_) => [0.0, r.ttk_exp.unwrap(), r.ttk_eff.unwrap()],
+        None => [1.0, INF, -r.total],
+    }
+}
+
+/// A fight's numbers without its breakdown: what a pair ranks as when one
+/// of its fights is the whole of it.
+fn numbers(r: &FightResult) -> FightResult {
+    FightResult { total: r.total, dps: r.dps, ttk: r.ttk, ttk_eff: r.ttk_eff, ttk_exp: r.ttk_exp,
+                  attacks: r.attacks, phantom_hits: r.phantom_hits, hp_left: r.hp_left,
+                  breakdown: Vec::new() }
+}
+
+/// The pair's numbers when the ult is worth pressing: the fight with it
+/// (`a`) counts for the share `p` of fights it is up for and the fight
+/// without it (`b`) for the rest. Kill times mix as a weighted geometric
+/// mean, the way a tier's targets do; damage and health left as a plain
+/// one. A build has to kill both ways to count as a kill: one that needs
+/// the ult for it ranks with the dummies left standing, on the damage the
+/// two fights deal the dummy inside the limit (a kill deals its health).
+fn mix(a: &FightResult, b: &FightResult, p: f64, target: &Target) -> FightResult {
+    let ws = [p, 1.0 - p];
+    let mixed = |x: f64, y: f64| p * x + (1.0 - p) * y;
+    let rest = FightResult { total: 0.0, dps: 0.0, ttk: None, ttk_eff: None, ttk_exp: None,
+                             attacks: b.attacks, phantom_hits: b.phantom_hits,
+                             hp_left: mixed(a.hp_left, b.hp_left), breakdown: Vec::new() };
+    match (a.ttk, b.ttk) {
+        (Some(ta), Some(tb)) => {
+            let (total, ttk) = (mixed(a.total, b.total), geo_mean(&[ta, tb], &ws));
+            FightResult {
+                total,
+                dps: if ttk != 0.0 { total / ttk } else { 0.0 },
+                ttk: Some(ttk),
+                ttk_eff: Some(geo_mean(&[a.ttk_eff.unwrap(), b.ttk_eff.unwrap()], &ws)),
+                ttk_exp: Some(geo_mean(&[a.ttk_exp.unwrap(), b.ttk_exp.unwrap()], &ws)),
+                ..rest
+            }
+        }
+        _ => {
+            let dealt = if a.ttk.is_some() { pymin(a.total, target.hp) } else { a.total };
+            let total = mixed(dealt, b.total);
+            let limit = target.duration;
+            FightResult { total, dps: if limit != 0.0 { total / limit } else { 0.0 }, ..rest }
+        }
+    }
+}
+
+/// What two finished fights rank as together. With the ult up the build
+/// takes the better fight, so an ult that only costs its cast time is never
+/// pressed and the pair is the fight without it.
+fn pair(a: FightResult, b: FightResult, p: f64, target: &Target) -> Both {
+    let pressed = rank_key(&a) < rank_key(&b);
+    let rank = if !pressed {
+        numbers(&b)
+    } else if p >= 1.0 {
+        numbers(&a)
+    } else {
+        mix(&a, &b, p, target)
+    };
+    Both { rank, ult: Some(a), no_ult: Some(b), share: p, pressed }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -407,6 +531,13 @@ pub struct Prep<'a> {
     r_delay_s: Option<f64>,
     r_dmg: Option<f64>,
     mal_tick_amt: f64,
+    /// How long the opening ult cast holds the first attack: the kit's cast
+    /// time for it, or the flat lockout every cast has where the kit states
+    /// none (a generated driver times its own casts from there).
+    r_cast_s: f64,
+    /// The ult's cooldown at this rank after the build's haste; `None`
+    /// without a rank in it.
+    r_cd_s: Option<f64>,
     /// The fight state before a target is known: each fight copies this and
     /// patches the two fields the target seeds (`hp` and `ev_hp0`).
     st0: St,
@@ -718,6 +849,12 @@ impl<'a> Prep<'a> {
             (Some(d), true) => Some(d.hit(ranks.r, sheet)),
             _ => None,
         };
+        let r_cast_s = kit.r.cast_time_s.unwrap_or(ABILITY_LOCKOUT_S);
+        let r_cd_s = if ranks.r > 0 {
+            kit.r.cooldown_s.get((ranks.r - 1) as usize).map(|cd| cd * sheet.ult_cd_mult)
+        } else {
+            None
+        };
         let mal_tick_amt = match &s.ult_burn {
             Some(ub) => {
                 let ticks = ub.duration_s / 0.25;
@@ -889,6 +1026,8 @@ impl<'a> Prep<'a> {
             r_delay_s: kit.r.delay_s,
             r_dmg,
             mal_tick_amt,
+            r_cast_s,
+            r_cd_s,
             st0,
         })
     }
@@ -1765,7 +1904,8 @@ impl<'a> Prep<'a> {
                 e.st.r_impact = self.r_delay_s.ok_or("kit R needs delayS")?;
             }
             e.prime_spellblade();
-            e.st.next_attack += ABILITY_LOCKOUT_S;
+            // the cast is part of the fight: nothing is attacked until it is over
+            e.st.next_attack += self.r_cast_s;
             if let Some(u) = &fx.s.on_ult_cast {
                 // Hexplate Overdrive starts on cast
                 e.st.hex_until = u.duration_s;
@@ -1963,6 +2103,82 @@ impl<'a> Prep<'a> {
     }
 }
 
+/// Slack on the bound a pair's second fight is stopped at, on top of the
+/// caller's own: the bound comes out of a logarithm and an exponential.
+const PAIR_SLACK: f64 = 1.0 + 1e-9;
+
+impl<'a> Prep<'a> {
+    /// The share of fights this build's ult is up for: `up` at its cooldown.
+    /// Zero without a rank in it.
+    pub fn ult_share(&self, up: &UltUp) -> Result<f64, String> {
+        if self.ranks.r == 0 {
+            return Ok(0.0);
+        }
+        match self.r_cd_s {
+            Some(cd) => Ok(up.share(cd)),
+            None => Err(format!("kit R of '{}' needs cooldownS for its rank", self.kit_name)),
+        }
+    }
+
+    /// Both fights of a build against `target`: the ult pressed at the
+    /// opening, for its cast time, and the ult never pressed. With the ult
+    /// up the build takes the better of the two; that counts for the share
+    /// of fights the ult is up for (`up`) and the fight without it for the
+    /// rest (`pair`). `opts.use_ult` off is a build that never has one.
+    ///
+    /// `opts.stop_after` bounds the pair, not either fight: `None` means the
+    /// pair's expected kill time is past it (as one fight's would be), and
+    /// then neither fight is run a moment longer than it takes to know. A
+    /// pair that comes back may lack the fight the bound made moot.
+    pub fn fight_both<D: Driver>(&self, drv: &mut D, target: &Target, opts: Opts, up: &UltUp,
+                                 log: &mut Vec<(f64, f64)>)
+        -> Result<Option<Both>, String> {
+        let p = if opts.use_ult { self.ult_share(up)? } else { 0.0 };
+        let without = Opts { use_ult: false, ..opts };
+        let alone = |b: Option<FightResult>, pressed| b.map(|b| Both {
+            rank: numbers(&b), ult: None, no_ult: Some(b), share: p, pressed });
+        if p <= 0.0 {
+            return Ok(alone(self.fight(drv, target, without, log)?, false));
+        }
+        let stop = opts.stop_after;
+        let Some(a) = self.fight(drv, target, Opts { use_ult: true, ..opts }, log)? else {
+            // pressing it is past the bound: the pair can only place as the
+            // fight without it, inside the same bound
+            return Ok(alone(self.fight(drv, target, without, log)?, false));
+        };
+        let (Some(_), Some(ta)) = (a.ttk, a.ttk_exp) else {
+            // the dummy outlived the ult: the other fight decides, in full
+            return Ok(self.fight(drv, target, without, log)?
+                .map(|b| pair(a, b, p, target)));
+        };
+        if p >= 1.0 && stop != INF {
+            // always up: the other fight only matters if it is the faster
+            let b = self.fight(drv, target, Opts { stop_after: pymin(ta, stop), ..without }, log)?;
+            return Ok(match b {
+                Some(b) => Some(pair(a, b, p, target)),
+                None if ta <= stop => Some(Both { rank: numbers(&a), ult: Some(a), no_ult: None,
+                                                  share: p, pressed: true }),
+                None => None,
+            });
+        }
+        // the slowest the other fight may be with the pair still inside the
+        // bound: the mean of the two is `stop` there. A fight cut past it is
+        // slower than `a`, so `a` is the one pressed and the mean is past
+        // the bound too; when `a` alone is past it, only a faster fight
+        // without the ult places, and that one is inside `stop` itself
+        // (no bound at all: both fights in full, which is what a caller
+        // that shows them asks for)
+        let stop_b = if stop == INF {
+            INF
+        } else {
+            let floor = if ta < 1e-9 { 1e-9 } else { ta };
+            pymax(stop, ((stop.ln() - p * floor.ln()) / (1.0 - p)).exp() * PAIR_SLACK)
+        };
+        Ok(self.fight(drv, target, Opts { stop_after: stop_b, ..without }, log)?
+            .map(|b| pair(a, b, p, target)))
+    }
+}
+
 /// A build's driver and its `Prep`, built together: the driver settles
 /// `ranged` and the attack range the `Prep` needs.
 pub fn prepare<'a, D: Driver>(sheet: &'a Sheet, kit: &'a Kit, fx: &'a Fx, level: i64,
@@ -2038,20 +2254,21 @@ impl<'a> Sim<'a> {
         })
     }
 
-    /// One fight against `target`. The driver is reset first, so a `Sim` runs
-    /// its targets in any order and as often as the caller likes. `log` is
-    /// Stormsurge's scratch: pass the same buffer every time and the whole
+    /// Both fights against `target` and what they rank as together: see
+    /// `Prep::fight_both`. The driver is reset before each fight, so a `Sim`
+    /// runs its targets in any order and as often as the caller likes. `log`
+    /// is Stormsurge's scratch: pass the same buffer every time and the whole
     /// enumeration grows it once. `opts.prestacked` has no effect here — the
     /// driver it decides was settled by `Sim::new`.
-    pub fn fight(&mut self, target: &Target, opts: Opts, log: &mut Vec<(f64, f64)>)
-        -> Result<Option<FightResult>, String> {
+    pub fn fight_both(&mut self, target: &Target, opts: Opts, up: &UltUp,
+                      log: &mut Vec<(f64, f64)>) -> Result<Option<Both>, String> {
         let prep = &self.prep;
         let r = match &mut self.drv {
-            Rotation::Kayle(d) => prep.fight(d, target, opts, log),
-            Rotation::Vladimir(d) => prep.fight(d, target, opts, log),
-            Rotation::Twitch(d) => prep.fight(d, target, opts, log),
-            Rotation::Kassadin(d) => prep.fight(d, target, opts, log),
-            Rotation::Generated(d) => prep.fight(d, target, opts, log),
+            Rotation::Kayle(d) => prep.fight_both(d, target, opts, up, log),
+            Rotation::Vladimir(d) => prep.fight_both(d, target, opts, up, log),
+            Rotation::Twitch(d) => prep.fight_both(d, target, opts, up, log),
+            Rotation::Kassadin(d) => prep.fight_both(d, target, opts, up, log),
+            Rotation::Generated(d) => prep.fight_both(d, target, opts, up, log),
         };
         #[cfg(debug_assertions)]
         self.check_reset();
@@ -2120,6 +2337,15 @@ pub fn simulate(sheet: &Sheet, kit: &Kit, fx: &Fx, level: i64, ranks: Ranks, tar
     }
 }
 
+/// Both fights of a build against a stat dummy (`Prep::fight_both`): `None`
+/// when the pair's kill time is past `opts.stop_after`.
+pub fn simulate_both(sheet: &Sheet, kit: &Kit, fx: &Fx, level: i64, ranks: Ranks,
+                     target: &Target, opts: Opts, up: &UltUp) -> Result<Option<Both>, String> {
+    let mut sim = Sim::new(sheet, kit, fx, level, ranks, opts.prestacked)?;
+    let mut log = Vec::new();
+    sim.fight_both(target, opts, up, &mut log)
+}
+
 /// `simulate` with the driver named at the call site, for a caller that
 /// knows it and wants no dispatch at all.
 pub fn simulate_with<D: Driver>(sheet: &Sheet, kit: &Kit, fx: &Fx, level: i64, ranks: Ranks,
@@ -2132,3 +2358,91 @@ pub fn simulate_with<D: Driver>(sheet: &Sheet, kit: &Kit, fx: &Fx, level: i64, r
 
 
 pub const DRIVERS: [&str; 4] = ["kayle", "vladimir", "twitch", "kassadin"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fight that kills at `t`, or one the limit ended with `left` health
+    /// standing.
+    fn fight(t: Option<f64>, total: f64, left: f64) -> FightResult {
+        FightResult { total, dps: 0.0, ttk: t, ttk_eff: t, ttk_exp: t, attacks: 7,
+                      phantom_hits: 0, hp_left: left, breakdown: vec![(SRC_AUTO, total)] }
+    }
+
+    const DUMMY: Target = Target { hp: 2800.0, armor: 0.0, mr: 0.0, duration: 10.0, bonus_hp: 0.0 };
+
+    #[test]
+    fn ult_up_reads_a_line_between_its_points_and_its_ends_past_them() {
+        let up = UltUp::new(vec![(15.0, 1.0), (20.0, 0.96), (80.0, 0.69), (120.0, 0.55)]).unwrap();
+        assert_eq!(up.share(0.0), 1.0);
+        assert_eq!(up.share(15.0), 1.0);
+        assert_eq!(up.share(20.0), 0.96);
+        assert_eq!(up.share(80.0), 0.69);
+        assert!((up.share(100.0) - 0.62).abs() < 1e-12);
+        assert!((up.share(17.5) - 0.98).abs() < 1e-12);
+        assert_eq!(up.share(120.0), 0.55);
+        assert_eq!(up.share(500.0), 0.55);
+        // no table: always up
+        assert_eq!(UltUp::default().share(160.0), 1.0);
+        assert_eq!(UltUp::new(Vec::new()).unwrap().share(0.0), 1.0);
+    }
+
+    #[test]
+    fn ult_up_refuses_a_table_out_of_order_or_out_of_range() {
+        assert!(UltUp::new(vec![(20.0, 0.9), (20.0, 0.8)]).is_err());
+        assert!(UltUp::new(vec![(30.0, 0.9), (20.0, 0.95)]).is_err());
+        assert!(UltUp::new(vec![(20.0, 1.2)]).is_err());
+        assert!(UltUp::new(vec![(f64::INFINITY, 0.5)]).is_err());
+    }
+
+    #[test]
+    fn an_ult_that_only_costs_its_cast_time_is_not_pressed() {
+        // pressing it kills half a second later: the pair is the other fight
+        let both = pair(fight(Some(1.9), 2900.0, 0.0), fight(Some(1.4), 2850.0, 0.0), 0.69, &DUMMY);
+        assert!(!both.pressed);
+        assert_eq!(both.rank.ttk_exp, Some(1.4));
+        assert_eq!(both.rank.total, 2850.0);
+        assert!(both.rank.breakdown.is_empty());
+        // a tie is not worth the press either
+        let tie = pair(fight(Some(1.4), 2850.0, 0.0), fight(Some(1.4), 2850.0, 0.0), 0.69, &DUMMY);
+        assert!(!tie.pressed);
+    }
+
+    #[test]
+    fn a_faster_fight_with_the_ult_counts_for_the_share_it_is_up() {
+        // 1 s with it, 4 s without, up half the time: the geometric mean, 2 s
+        let both = pair(fight(Some(1.0), 3000.0, 0.0), fight(Some(4.0), 2800.0, 0.0), 0.5, &DUMMY);
+        assert!(both.pressed);
+        assert!((both.rank.ttk_exp.unwrap() - 2.0).abs() < 1e-12);
+        assert!((both.rank.ttk.unwrap() - 2.0).abs() < 1e-12);
+        assert_eq!(both.rank.total, 2900.0);
+        assert!((both.rank.dps - 1450.0).abs() < 1e-9);
+        // up three fights in four: 4^(1/4)
+        let both = pair(fight(Some(1.0), 3000.0, 0.0), fight(Some(4.0), 2800.0, 0.0), 0.75, &DUMMY);
+        assert!((both.rank.ttk_exp.unwrap() - 4f64.powf(0.25)).abs() < 1e-12);
+        // always up: the fight with it, to the bit
+        let both = pair(fight(Some(1.1), 3000.0, 0.0), fight(Some(4.0), 2800.0, 0.0), 1.0, &DUMMY);
+        assert_eq!(both.rank.ttk_exp, Some(1.1));
+        assert_eq!(both.rank.total, 3000.0);
+    }
+
+    #[test]
+    fn a_build_that_needs_the_ult_to_kill_ranks_with_those_that_cannot() {
+        // the ult kills (2,800 health, 200 of overkill), the fight without it
+        // leaves 800 standing after the 10 s limit: half and half, 2,400 of
+        // the dummy's health dealt inside the limit and 400 left
+        let both = pair(fight(Some(6.0), 3000.0, 0.0), fight(None, 2000.0, 800.0), 0.5, &DUMMY);
+        assert!(both.pressed);
+        assert_eq!(both.rank.ttk, None);
+        assert_eq!(both.rank.ttk_exp, None);
+        assert_eq!(both.rank.total, 2400.0);
+        assert_eq!(both.rank.hp_left, 400.0);
+        assert_eq!(both.rank.dps, 240.0);
+        // neither kills, and the ult deals more: the damage of the two
+        let both = pair(fight(None, 2400.0, 400.0), fight(None, 2000.0, 800.0), 0.5, &DUMMY);
+        assert!(both.pressed);
+        assert_eq!((both.rank.total, both.rank.hp_left), (2200.0, 600.0));
+        assert_eq!(rank_key(&both.rank), [1.0, INF, -2200.0]);
+    }
+}

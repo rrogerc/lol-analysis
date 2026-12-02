@@ -333,9 +333,12 @@ async function showPending(req) {
   bstate.timer = setTimeout(() => showPending(req), 10000);
 }
 
-// A kill time is the cell's `ttkExp` wherever the tab shows one: the fight's
-// own time, or for a build with an execute the blend the engine ranks it by.
-const KILL_TIME_TITLE = "Ranking metric. A build that relies on an execute gets the average of its kill time with the execute and without it: expected-value crit always lands in the execute window, but real crit only would some of the time, so the two are weighted by that probability";
+// A kill time is the cell's `ttkExp` wherever the tab shows one: what the
+// build's two fights against the target rank as together (builds.py
+// simulate_both), each of them its own time, or for a build with an execute
+// the blend the engine ranks it by.
+const ULT_TITLE = "Each build fights twice, pressing R at the opening (its cast time comes first) and never pressing it. When R is up the build takes the faster of the two; that counts for the share of fights R is off cooldown for, and the fight without it for the rest";
+const KILL_TIME_TITLE = `Ranking metric. ${ULT_TITLE}. A build that relies on an execute gets the average of its kill time with the execute and without it: expected-value crit always lands in the execute window, but real crit only would some of the time, so the two are weighted by that probability`;
 // A dummy's stats, as a scenario's line, the column headings' notes and the
 // breakdown give them. Its bonus health is the share of its HP that comes from
 // items and runes, which Giant Slayer reads (builds.py targetBonusHp).
@@ -344,7 +347,20 @@ const dummyStats = t =>
   `, ${t.armor} armor, ${t.mr} MR`;
 const vsTitle = t =>
   `The same build's kill time against the ${t.target} (${dummyStats(t)}), ` +
-  "and how far behind that target's own best build it is";
+  `and how far behind that target's own best build it is. ${ULT_TITLE}`;
+// A target is two fights (builds.py _fight_row): `ult`, R pressed at the
+// opening, and `noUlt`, R never pressed. One fight's time, in a sentence.
+const fightTime = f => f.ttkExp != null ? f.ttkExp.toFixed(2) + "s" : CANT_KILL;
+// What R does to a build's kill time against one target, in a sentence: ""
+// for a build with no R to press (and for a cell from before a target was two
+// fights, which says nothing of it).
+function ultNote(v) {
+  if (!v?.ult || !v.noUlt) return "";
+  const times = `${fightTime(v.ult)} with it, ${fightTime(v.noUlt)} without`;
+  return v.ultPressed
+    ? `R is up for ${Math.round(v.ultShare * 100)}% of fights and pressed at the opening: ${times}`
+    : `R is not pressed, since the kill is no faster for it: ${times}`;
+}
 // A fight runs until the dummy dies, up to a time limit every target shares
 // (builds.py FIGHT_LIMIT, each target's `duration`): what a scenario's line
 // says of it, here and in the method notes' "can't kill" bullets. A scenario
@@ -373,6 +389,7 @@ function vsCell(r, t) {
   if (!v) return cell("—");
   if (v.ttkExp == null) return cantKillCell(v, t);
   const td = cell(v.ttkExp.toFixed(2) + "s");
+  td.title = ultNote(v);
   if (v.loss != null) {
     const s = document.createElement("span");
     s.className = "ci";
@@ -529,8 +546,12 @@ function buildColumns(sc) {
   if (sc.overall) {
     targets.forEach(t => cols.push({ th: `vs ${t.target}`, title: vsTitle(t), td: r => vsCell(r, t) }));
   } else {
-    cols.push({ th: "Kill time", title: KILL_TIME_TITLE,
-                td: r => r.ttkExp != null ? cell(r.ttkExp.toFixed(2) + "s") : cantKillCell(r, sc) });
+    cols.push({ th: "Kill time", title: KILL_TIME_TITLE, td: r => {
+      if (r.ttkExp == null) return cantKillCell(r, sc);
+      const td = cell(r.ttkExp.toFixed(2) + "s");
+      td.title = ultNote(r.vs?.[sc.target]);
+      return td;
+    } });
     targets.filter(t => t.target !== sc.target).forEach(t =>
       cols.push({ th: `vs ${t.target}`, title: vsTitle(t), td: r => vsCell(r, t) }));
     cols.push({ th: "DPS", td: r => cell(fmtInt(r.dps)) },
@@ -563,8 +584,27 @@ function renderBuildsTable() {
   renderBreakdown(rows[bstate.sel]);
 }
 
+// The fights a target's breakdown draws, each under its own heading: the ones
+// the kill time is made of. Both when pressing R is the faster fight, the one
+// without it when R is not pressed; a build with no R has only the one, which
+// needs no heading (nor does a cell from before a target was two fights,
+// whose one fight is the target's entry itself).
+function shownFights(v) {
+  if (!v.noUlt) return [{ fight: v }];
+  if (!v.ult) return [{ fight: v.noUlt }];
+  if (!v.ultPressed) return [{ label: "R not pressed", fight: v.noUlt }];
+  const share = Math.round(v.ultShare * 100);
+  return [{ label: `R pressed at the opening, ${share}% of fights`, fight: v.ult },
+          { label: `R on cooldown, ${100 - share}% of fights`, fight: v.noUlt }];
+}
+
+// One fight's totals, as a heading gives them.
+const fightLine = (f, t) =>
+  `${fmtInt(f.total)} damage · ${fmtInt(f.dps)} DPS · ${f.attacks} attacks · ` +
+  (f.ttkExp != null ? `kill time ${f.ttkExp.toFixed(2)}s` : `${CANT_KILL} within ${fmtDur(t.duration)}`);
+
 // The selected build's damage sources, one group per target of the tier:
-// every cell carries the build's fight against each of them. A leaderboard
+// every cell carries the build's fights against each of them. A leaderboard
 // row is a cell's top row and breaks down the same way: `sc` is then the
 // board's scenario and `who` the row's champion.
 function renderBreakdown(r, sc = bstate.data.scenario, who = "") {
@@ -581,12 +621,18 @@ function renderBreakdown(r, sc = bstate.data.scenario, who = "") {
     head.className = "bd-group";
     const b = document.createElement("b");
     b.textContent = `vs ${t.target}`;
-    const fight = v.ttkExp != null ? `kill time ${v.ttkExp.toFixed(2)}s` : `${CANT_KILL} within ${fmtDur(t.duration)}`;
+    const fights = shownFights(v);
+    // one fight with no heading of its own: its totals go on the target's line
+    const lone = fights.length === 1 && !fights[0].label;
+    const ranked = v.ttkExp != null ? `kill time ${v.ttkExp.toFixed(2)}s` : `${CANT_KILL} within ${fmtDur(t.duration)}`;
     head.append(b, ` (${dummyStats(t)}) — ` +
-      `${fmtInt(v.total)} damage · ${fmtInt(v.dps)} DPS · ${v.attacks} attacks · ${fight}`);
-    const entries = Object.entries(v.breakdown);
-    const max = Math.max(...entries.map(([, x]) => x));
-    return [head, ...entries.map(([src, dmg], i) => bar(src, dmg, max, v.total, i))];
+      (lone ? fightLine(fights[0].fight, t) : `${ranked}. ${ultNote(v)}.`));
+    return [head, ...fights.flatMap(({ label, fight }) => {
+      const entries = Object.entries(fight.breakdown);
+      const max = Math.max(...entries.map(([, x]) => x));
+      const bars = entries.map(([src, dmg], i) => bar(src, dmg, max, fight.total, i));
+      return lone ? bars : [tftText("div", `${label}: ${fightLine(fight, t)}`, "bd-fight"), ...bars];
+    })];
   }));
 }
 

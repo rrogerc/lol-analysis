@@ -56,6 +56,36 @@ fn simulate<'py>(py: Python<'py>, sheet: &Bound<'py, PyDict>, kit: &Bound<'py, P
     }
 }
 
+/// Both fights of a build vs a stat dummy, the ult pressed at the opening and
+/// never pressed, and what they rank as together: see builds.simulate_both.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (sheet, kit, fx, level, ranks, target_hp, target_armor, target_mr, duration,
+                    ult_up, use_ult=true, prestacked=false, target_bonus_hp=0.0,
+                    stop_after=f64::INFINITY, breakdown=true))]
+fn simulate_both<'py>(py: Python<'py>, sheet: &Bound<'py, PyDict>, kit: &Bound<'py, PyDict>,
+                      fx: &Bound<'py, PyDict>, level: i64, ranks: &Bound<'py, PyDict>,
+                      target_hp: f64, target_armor: f64, target_mr: f64, duration: f64,
+                      ult_up: Vec<(f64, f64)>, use_ult: bool, prestacked: bool,
+                      target_bonus_hp: f64, stop_after: f64, breakdown: bool)
+    -> PyResult<Bound<'py, PyAny>> {
+    let sheet = sheet::Sheet::from_py(sheet)?;
+    let kit = kit::Kit::from_py(kit)?;
+    let fx = fx::Fx::from_py(fx)?;
+    let ranks = ranks_of(ranks)?;
+    let target = Target { hp: target_hp, armor: target_armor, mr: target_mr, duration,
+                          bonus_hp: target_bonus_hp };
+    let up = fight::UltUp::new(ult_up).map_err(PyValueError::new_err)?;
+    let r = fight::simulate_both(&sheet, &kit, &fx, level, ranks, &target,
+                                 Opts { use_ult, prestacked, stop_after, breakdown, blend: true },
+                                 &up)
+        .map_err(PyValueError::new_err)?;
+    match r {
+        Some(b) => Ok(enumerate::both_to_py(py, &b)?.into_any()),
+        None => Ok(py.None().into_bound(py)),
+    }
+}
+
 /// The numeric half of builds.resolve_stats: `items` is [(stat pairs, overlay
 /// entry), ...] in build order, `pact` Vladimir's Crimson Pact or None.
 #[pyfunction]
@@ -96,6 +126,7 @@ fn geo_mean(xs: Vec<f64>, weights: Option<Vec<f64>>) -> PyResult<f64> {
 #[pymodule]
 fn lol_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(simulate, m)?)?;
+    m.add_function(wrap_pyfunction!(simulate_both, m)?)?;
     m.add_function(wrap_pyfunction!(resolve_sheet, m)?)?;
     m.add_function(wrap_pyfunction!(geo_mean, m)?)?;
     m.add_class::<enumerate::Ctx>()?;

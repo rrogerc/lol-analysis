@@ -29,6 +29,8 @@ pub struct KayleDriver {
     /// `e_active_pct / 100.0`: the rank and the sheet's AP settle it.
     e_active_frac: f64,
     windup_fraction: f64,
+    /// Divine Judgment's cast time: nothing else is cast during it.
+    r_cast_s: f64,
     /// The rotation state, and a pristine copy of it: `reset` is that copy,
     /// so a field cannot be added here and forgotten there.
     s: KayleState,
@@ -41,6 +43,8 @@ struct KayleState {
     zeal: i64,
     e_ready: f64,
     e_pending: bool,
+    /// When the opening Divine Judgment's cast is over.
+    busy_until: f64,
 }
 
 impl Driver for KayleDriver {
@@ -87,6 +91,7 @@ impl Driver for KayleDriver {
             zeal: if zeal_perm || prestacked { zeal.max_stacks } else { 0 },
             e_ready: 0.0,
             e_pending: false,
+            busy_until: 0.0,
         };
         Ok(KayleDriver {
             ranged,
@@ -104,6 +109,7 @@ impl Driver for KayleDriver {
             q_shred_duration: kit.q.shred_duration_s,
             e_active_frac,
             windup_fraction: kit.windup_fraction.ok_or("kayle kit needs attack.windupFraction")?,
+            r_cast_s: kit.r.cast_time_s.unwrap_or(ABILITY_LOCKOUT_S),
             s: state,
             s0: state,
         })
@@ -173,6 +179,19 @@ impl Driver for KayleDriver {
         }
     }
 
+    fn q_at(&self, e: &Engine) -> f64 {
+        if self.ranks.q == 0 {
+            return INF;
+        }
+        // not inside the ult's cast: Radiant Blast follows it
+        pymax(pymax(e.st.q_ready, e.st.t), self.s.busy_until)
+    }
+
+    fn cast_r(&mut self, e: &mut Engine) {
+        // the engine holds the first attack for the cast time; so is Q held
+        self.s.busy_until = e.st.t + self.r_cast_s;
+    }
+
     fn cast_q(&mut self, e: &mut Engine) {
         let t = e.st.t;
         e.st.q_ready = t + e.basic_cd(self.q_cd_base);
@@ -211,6 +230,9 @@ pub struct VladimirDriver {
     w_tick_s: f64,
     r_amp_pct: f64,
     r_delay_s: f64,
+    /// How long the opening Hemoplague keeps him from casting: its cast
+    /// time, as the engine holds the first attack for it.
+    r_cast_s: f64,
     /// The rotation state, and a pristine copy of it (see `KayleDriver`).
     s: VladState,
     s0: VladState,
@@ -309,6 +331,7 @@ impl Driver for VladimirDriver {
             w_tick_s: kit.w.tick_s.unwrap_or(0.0),
             r_amp_pct: kit.r.amp_pct.unwrap_or(0.0),
             r_delay_s: kit.r.delay_s.unwrap_or(0.0),
+            r_cast_s: kit.r.cast_time_s.unwrap_or(ABILITY_LOCKOUT_S),
             s: state,
             s0: state,
         })
@@ -362,7 +385,7 @@ impl Driver for VladimirDriver {
         e.st.kit_amp_pct = self.r_amp_pct;
         e.st.kit_amp_mult = 1.0 + self.r_amp_pct / 100.0;
         e.st.kit_amp_until = t + self.r_delay_s;
-        self.s.busy_until = t + ABILITY_LOCKOUT_S;
+        self.s.busy_until = t + self.r_cast_s;
     }
 
     fn events(&self, e: &Engine, out: &mut Events) -> usize {

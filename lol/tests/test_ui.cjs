@@ -359,15 +359,23 @@ async function checkBuildsFights() {
     { key: "one-squishy", target: "squishy", targetHp: 2800, targetBonusHp: 300, armor: 110, mr: 60, duration: 120 },
     { key: "one-tank", target: "tank", targetHp: 4800, targetBonusHp: 1200, armor: 220, mr: 160, duration: 120 },
   ];
-  const kill = (ttk, total, loss) => ({ ttkExp: ttk, killTime: ttk, loss, dps: Math.round(total / ttk), total, attacks: 9, breakdown: { auto: total } });
+  // A target is two fights, R pressed at the opening and never pressed, and
+  // the entry's own numbers are what the two rank as. Here R is not worth its
+  // cast time: the fight without it is the entry, and pressing R is 0.5 s slower.
+  const one = (ttk, total, attacks, breakdown) => ({ ttkExp: ttk, dps: ttk ? Math.round(total / ttk) : 37, total, attacks, breakdown });
+  const kill = (ttk, total, loss) => ({
+    ttkExp: ttk, killTime: ttk, loss, dps: Math.round(total / ttk), total, ultShare: 0.69, ultPressed: false,
+    noUlt: one(ttk, total, 9, { auto: total }), ult: one(ttk + 0.5, total, 9, { auto: total }),
+  });
   // still standing at the limit: no kill time, and the time its damage would have needed
-  const short = { ttkExp: null, killTime: 131.17, loss: 1.36, dps: 37, total: 4391, attacks: 80, breakdown: { Q: 2391, E: 2000 } };
+  const short = { ttkExp: null, killTime: 131.17, loss: 1.36, dps: 37, total: 4391, ultShare: 0.69, ultPressed: false,
+                  noUlt: one(null, 4391, 80, { Q: 2391, E: 2000 }), ult: one(null, 4391, 80, { Q: 2391, E: 2000 }) };
   const build = (rank, item, vs) => ({ rank, items: ["Berserker's Greaves", item], buyOrder: [item], gold: 4100, ap: 0, ad: 120, attackSpeed: 1.1, vs });
   const fights = [
     { squishy: kill(8.34, 2800, 1), tank: kill(96.5, 4800, 1) },
     { squishy: kill(60.02, 2800, 7.2), tank: short },
   ];
-  const own = (v, row) => ({ ...row, ttkExp: v.ttkExp, dps: v.dps, total: v.total, attacks: v.attacks, breakdown: v.breakdown });
+  const own = (v, row) => ({ ...row, ttkExp: v.ttkExp, dps: v.dps, total: v.total });
   const cellFor = target => ({
     champion: "kayle", championName: "Kayle", ranks: { Q: 5, W: 3, E: 5, R: 3 }, buildsEvaluated: 525, itemsPatch: "16.23", kitPatch: "16.16",
     scenario: { ...targets.find(t => t.target === target), label: `One-item build vs ${target}`, tier: "one", slots: 2, level: 16, targets },
@@ -393,7 +401,10 @@ async function checkBuildsFights() {
     ["1", "96.50s", "8.34s best", "50", "4,800", "4,100"],
     ["2", "can't kill", "60.02s +620%", "37", "4,391", "4,100"],
   ]);
-  assert.deepEqual(rows().map(tds => tds[2].title), ["", `The tank ${stood}`], "The cell says what was dealt, and how long the fight ran");
+  const held = (a, b) => `R is not pressed, since the kill is no faster for it: ${a} with it, ${b} without`;
+  assert.deepEqual(rows().map(tds => tds[2].title), [held("97.00s", "96.50s"), `The tank ${stood}`],
+    "A kill time says what R does to it; a fight the limit ended says what was dealt, and how long it ran");
+  assert.deepEqual(rows().map(tds => tds[3].title), [held("8.84s", "8.34s"), held("60.52s", "60.02s")]);
   // what the ranking is, a fact a bullet
   assert.deepEqual(h.element("scenario-desc").children.map(li => [li.tagName, li.textContent]), [
     ["li", "Level 16 (Q5/W3/E5/R3)"],
@@ -411,18 +422,48 @@ async function checkBuildsFights() {
     ["1", "8.34s", "96.50s best", "336", "2,800", "4,100"],
     ["2", "60.02s", "can't kill", "47", "2,800", "4,100"],
   ], "Against another target it reads the same, with no distance from the best to give");
-  assert.deepEqual(rows().map(tds => tds[3].title), ["", `The tank ${stood}`]);
-  assert.match(h.queryAll("#btbl thead th")[2].title, /^Ranking metric\. A build that relies on an execute/);
+  assert.deepEqual(rows().map(tds => tds[3].title), [held("97.00s", "96.50s"), `The tank ${stood}`]);
+  const killTitle = h.queryAll("#btbl thead th")[2].title;
+  assert.match(killTitle, /^Ranking metric\. Each build fights twice, pressing R at the opening \(its cast time comes first\) and never pressing it\./);
+  assert.match(killTitle, /A build that relies on an execute gets the average/);
   assert.match(h.queryAll("#btbl thead th")[3].title, /against the tank \(4,800 HP \(1,200 bonus\), 220 armor, 160 MR\), and how far behind/);
 
-  // the selected build's fights, below the table
+  // the selected build's fights, below the table: under each target, the
+  // fights its kill time is made of. R is not pressed here, so that is the
+  // one without it, and the line above it says what pressing R would cost
   const groups = () => h.queryAll("#bd-bars .bd-group").map(el => el.textContent);
+  const shown = () => h.queryAll("#bd-bars .bd-fight").map(el => el.textContent);
   assert.deepEqual(groups(), [
-    "vs squishy (2,800 HP (300 bonus), 110 armor, 60 MR) \u2014 2,800 damage \u00b7 336 DPS \u00b7 9 attacks \u00b7 kill time 8.34s",
-    "vs tank (4,800 HP (1,200 bonus), 220 armor, 160 MR) \u2014 4,800 damage \u00b7 50 DPS \u00b7 9 attacks \u00b7 kill time 96.50s",
+    `vs squishy (2,800 HP (300 bonus), 110 armor, 60 MR) \u2014 kill time 8.34s. ${held("8.84s", "8.34s")}.`,
+    `vs tank (4,800 HP (1,200 bonus), 220 armor, 160 MR) \u2014 kill time 96.50s. ${held("97.00s", "96.50s")}.`,
   ]);
+  assert.deepEqual(shown(), [
+    "R not pressed: 2,800 damage \u00b7 336 DPS \u00b7 9 attacks \u00b7 kill time 8.34s",
+    "R not pressed: 4,800 damage \u00b7 50 DPS \u00b7 9 attacks \u00b7 kill time 96.50s",
+  ]);
+  assert.equal(h.queryAll("#bd-bars .bar-row").length, 2, "One fight a target: one bar each here");
   await h.queryAll("#btbl tbody tr")[1].fire("click");
-  assert.equal(groups()[1], "vs tank (4,800 HP (1,200 bonus), 220 armor, 160 MR) \u2014 4,391 damage \u00b7 37 DPS \u00b7 80 attacks \u00b7 can't kill within 2 min");
+  assert.equal(groups()[1], `vs tank (4,800 HP (1,200 bonus), 220 armor, 160 MR) \u2014 can't kill within 2 min. ${held("can't kill", "can't kill")}.`);
+  assert.equal(shown()[1], "R not pressed: 4,391 damage \u00b7 37 DPS \u00b7 80 attacks \u00b7 can't kill within 2 min");
+
+  // a build R is worth pressing for: both fights count, each for its share
+  const pressed = { ...kill(1.28, 2850, 1), ultShare: 0.8, ultPressed: true,
+                    ult: one(1.26, 2803, 3, { auto: 1412, barrage: 358 }), noUlt: one(1.35, 3035, 4, { auto: 1883 }) };
+  const note = "R is up for 80% of fights and pressed at the opening: 1.26s with it, 1.35s without";
+  assert.equal(context.ultNote(pressed), note);
+  context.renderBreakdown({ ...build(1, "Fiendhunter Bolts", { squishy: pressed }) });
+  assert.deepEqual(groups(), [`vs squishy (2,800 HP (300 bonus), 110 armor, 60 MR) \u2014 kill time 1.28s. ${note}.`]);
+  assert.deepEqual(shown(), [
+    "R pressed at the opening, 80% of fights: 2,803 damage \u00b7 2,225 DPS \u00b7 3 attacks \u00b7 kill time 1.26s",
+    "R on cooldown, 20% of fights: 3,035 damage \u00b7 2,248 DPS \u00b7 4 attacks \u00b7 kill time 1.35s",
+  ]);
+  assert.equal(h.queryAll("#bd-bars .bar-row").length, 3);
+  // a build with no R yet has the one fight, on the target's own line
+  const noUlt = { ...kill(8.34, 2800, 1), ultShare: 0, ult: null };
+  assert.equal(context.ultNote(noUlt), "");
+  context.renderBreakdown({ ...build(1, "Yun Tal Wildarrows", { squishy: noUlt }) });
+  assert.deepEqual(groups(), ["vs squishy (2,800 HP (300 bonus), 110 armor, 60 MR) \u2014 2,800 damage \u00b7 336 DPS \u00b7 9 attacks \u00b7 kill time 8.34s"]);
+  assert.deepEqual(shown(), []);
 
   assert(!/survive|\u2248|undefined|NaN/.test(h.element("view-builds").textContent),
     "Nothing on the tab says survives, or shows an estimated time");

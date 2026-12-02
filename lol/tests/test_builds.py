@@ -521,10 +521,12 @@ class TestEngine(unittest.TestCase):
         killers = [r for _, _, r in results if r["ttk"] is not None]
         exp = [r["ttk_exp"] for r in killers]
         self.assertEqual(exp, sorted(exp))
-        # among builds with no execute, expected == real, so the real kill
-        # times must still be ordered; no bogus overkill leapfrogging
+        # among builds with no execute in either fight, expected == real, so
+        # the real kill times must still be ordered; no bogus overkill
+        # leapfrogging
         plain = [r["ttk"] for r in killers
-                 if r["breakdown"].get("execute") is None]
+                 if all(f["breakdown"].get("execute") is None
+                        for f in (r["ult"], r["no_ult"]))]
         self.assertEqual(plain, sorted(plain))
 
     def execute_case(self):
@@ -900,6 +902,176 @@ class TestEngine(unittest.TestCase):
                              f"{self.pool[iid]['name']}: {sheet['uncovered']}")
 
 
+class TestUltimate(unittest.TestCase):
+    """The ult a fight opens with costs its cast time, and a build is ranked
+    on its fight with the ult and its fight without it together
+    (builds.simulate_both)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kit = builds.load_kit("kayle")
+        cls.patch, cls.pool = builds.load_items()
+        cls.idx = builds.item_index(cls.pool)
+        cls.effects = builds.load_item_effects()
+
+    def fight(self, level, tokens, both=True, kit=None, hp=2800, armor=80, mr=60,
+              duration=builds.FIGHT_LIMIT, **kw):
+        ids = [builds.resolve_item(self.pool, self.idx, t) for t in tokens]
+        sheet = builds.resolve_stats(fake_champ(), level, ids, self.pool, self.effects)
+        run = builds.simulate_both if both else builds.simulate
+        return run(sheet, kit or self.kit, builds.merge_effects(ids, self.effects),
+                   level, builds.skill_ranks(level), hp, armor, mr, duration, **kw)
+
+    def test_the_opening_cast_takes_its_cast_time(self):
+        # Divine Judgment's cast time is 0.5 s and nothing else happens
+        # during it: Radiant Blast (180) goes out as it ends, and its 0.25 s
+        # lockout puts the first attack at 0.75. Without the ult Q is at 0
+        # and the attack at 0.25.
+        dummy = dict(both=False, hp=100_000, armor=0, mr=0)
+        self.assertEqual(self.fight(16, [], duration=0.49, **dummy)["total"], 0)
+        r = self.fight(16, [], duration=0.74, **dummy)
+        self.assertEqual((r["attacks"], r["breakdown"]), (0, {"Q": 180.0}))
+        self.assertEqual(self.fight(16, [], duration=0.75, **dummy)["attacks"], 1)
+        r = self.fight(16, [], duration=0.25, use_ult=False, **dummy)
+        self.assertEqual((r["attacks"], r["breakdown"]["Q"]), (1, 180.0))
+        # the ult's own damage lands 2.5 s after the press, not after the cast
+        self.assertNotIn("R", self.fight(16, [], duration=2.49, **dummy)["breakdown"])
+        self.assertIn("R", self.fight(16, [], duration=2.5, **dummy)["breakdown"])
+
+    def test_a_kit_that_states_no_cast_time_keeps_the_flat_lockout(self):
+        flat = copy.deepcopy(self.kit)
+        del flat["abilities"]["R"]["castTimeS"]
+        dummy = dict(both=False, hp=100_000, armor=0, mr=0, kit=flat)
+        self.assertEqual(self.fight(16, [], duration=0.24, **dummy)["total"], 0)
+        self.assertEqual(self.fight(16, [], duration=0.49, **dummy)["attacks"], 0)
+        self.assertEqual(self.fight(16, [], duration=0.5, **dummy)["attacks"], 1)
+
+    def test_every_hand_written_kit_states_its_ult_cast_time(self):
+        # the wiki's and Riot's mCastTime: Hemoplague and Spray and Pray have
+        # none, so they cost a fight nothing
+        self.assertEqual(
+            {slug: builds.load_kit(slug)["abilities"]["R"]["castTimeS"]
+             for slug in builds.KIT_DRIVERS},
+            {"kayle": 0.5, "vladimir": 0, "twitch": 0, "kassadin": 0.25})
+
+    def test_both_fights_are_the_single_ones(self):
+        r = self.fight(16, ["berserker", "yun tal"])
+        self.assertEqual(r["ult"], self.fight(16, ["berserker", "yun tal"], both=False))
+        self.assertEqual(r["no_ult"], self.fight(16, ["berserker", "yun tal"], both=False,
+                                                 use_ult=False))
+        self.assertEqual(set(r), {"ttk", "ttk_exp", "ttk_eff", "total", "dps", "hp_left",
+                                  "ult_share", "ult_pressed", "ult", "no_ult"})
+
+    def test_an_ult_that_only_costs_its_cast_time_is_not_pressed(self):
+        # a squishy dead in under two seconds: Divine Judgment lands at 2.5,
+        # so pressing it is the same fight half a second later, and the pair
+        # is the fight without it
+        r = self.fight(18, ["berserker", "infinity edge", "yun tal", "lord dominik",
+                            "kraken", "muramana"], hp=2750, armor=125, mr=65,
+                       target_bonus_hp=450)
+        self.assertLess(r["no_ult"]["ttk"], 2.0)
+        self.assertAlmostEqual(r["ult"]["ttk"], r["no_ult"]["ttk"] + 0.5)
+        self.assertFalse(r["ult_pressed"])
+        for k in ("ttk", "ttk_exp", "ttk_eff", "total", "dps", "hp_left"):
+            self.assertEqual(r[k], r["no_ult"][k], k)
+
+    def test_an_ult_worth_pressing_counts_for_the_share_it_is_up(self):
+        # a ten-second fight, which the ult's damage shortens by an attack or
+        # two: the kill time is the geometric mean of the two fights,
+        # weighted by the share of fights an 80 s cooldown is up for
+        r = self.fight(16, ["berserker", "yun tal"], hp=2800, armor=110, mr=60)
+        self.assertTrue(r["ult_pressed"])
+        self.assertEqual(r["ult_share"], 0.69)
+        self.assertLess(r["ult"]["ttk_exp"], r["no_ult"]["ttk_exp"])
+        for k in ("ttk", "ttk_exp", "ttk_eff"):
+            self.assertAlmostEqual(
+                r[k], builds.geo_mean([r["ult"][k], r["no_ult"][k]], [0.69, 0.31]), msg=k)
+        self.assertAlmostEqual(r["total"], 0.69 * r["ult"]["total"] + 0.31 * r["no_ult"]["total"])
+        self.assertAlmostEqual(r["dps"], r["total"] / r["ttk"])
+        # an ult that is always up is its own fight; one that never is, the other
+        always = self.fight(16, ["berserker", "yun tal"], hp=2800, armor=110, mr=60,
+                            ult_up=())
+        self.assertEqual((always["ult_share"], always["ttk_exp"]), (1.0, r["ult"]["ttk_exp"]))
+        never = self.fight(16, ["berserker", "yun tal"], hp=2800, armor=110, mr=60,
+                           ult_up=((0, 0.0),))
+        self.assertEqual((never["ult_share"], never["ttk_exp"], never["ult"]),
+                         (0.0, r["no_ult"]["ttk_exp"], None))
+
+    def test_the_share_follows_the_cooldown_and_the_builds_haste(self):
+        share = lambda *a, **kw: self.fight(*a, **kw)["ult_share"]
+        # Divine Judgment: 160 / 120 / 80 s by rank
+        self.assertEqual([share(lv, []) for lv in (6, 11, 16)], [0.45, 0.55, 0.69])
+        # haste shortens it: Black Cleaver's 20 make it 80 / 1.2 = 66.7 s, on
+        # the line between the table's 60 s and 70 s points
+        sheet = builds.resolve_stats(fake_champ(), 16, [builds.resolve_item(
+            self.pool, self.idx, "black cleaver")], self.pool, self.effects)
+        cd = 80 * sheet["ult_cd_mult"]
+        self.assertAlmostEqual(cd, 80 / 1.2)
+        self.assertAlmostEqual(share(16, ["black cleaver"]),
+                               0.78 + (0.73 - 0.78) * (cd - 60) / 10)
+        # and ultimate haste on top: Malignance's 15 and 20 make it 80 / 1.35
+        self.assertGreater(share(16, ["malignance"]), share(16, ["black cleaver"]))
+        # no rank in it, or told not to use it: one fight
+        for r in (self.fight(5, []), self.fight(16, [], use_ult=False)):
+            self.assertEqual((r["ult_share"], r["ult_pressed"], r["ult"]), (0.0, False, None))
+            self.assertEqual(r["ttk_exp"], r["no_ult"]["ttk_exp"])
+
+    def test_the_table_is_measured_shares_falling_with_the_cooldown(self):
+        cds, shares = zip(*builds.ULT_UP)
+        self.assertEqual(list(cds), sorted(set(cds)))
+        self.assertEqual(list(shares), sorted(shares, reverse=True))
+        self.assertEqual(shares[0], 1.0)
+        self.assertGreater(shares[-1], 0)
+        # every ult on the tab is inside it
+        for slug in builds.kit_champions():
+            for cd in builds.load_kit(slug)["abilities"]["R"]["cooldownS"]:
+                self.assertLessEqual(cd, cds[-1], slug)
+
+    def test_a_bound_on_the_pair_cuts_only_pairs_past_it(self):
+        # `stop_after` bounds what the two fights rank as, not either fight:
+        # a pair comes back whenever its kill time is inside the bound, with
+        # the numbers of the unbounded pass, and never when the fights both
+        # run past it. Kayle's ult is up for a share of fights; Kassadin's
+        # Riftwalk for all of them.
+        kass = builds.load_kit("kassadin")
+        cases = [(self.kit, fake_champ(), ["berserker", "yun tal"], 2800, 110, 60),
+                 (self.kit, fake_champ(), ["berserker", "yun tal"], 4500, 245, 130),
+                 (self.kit, fake_champ(), ["berserker", "nashor", "rabadon"], 4500, 245, 130),
+                 (self.kit, fake_champ(), ["berserker", "infinity edge", "fiendhunter"],
+                  2100, 80, 50),
+                 (kass, fake_kassadin(), ["sorcerer", "rabadon"], 2800, 110, 60),
+                 (kass, fake_kassadin(), ["sorcerer", "seraph"], 4500, 245, 130)]
+        seen = set()
+        for kit, champ, tokens, hp, armor, mr in cases:
+            ids = [builds.resolve_item(self.pool, self.idx, t) for t in tokens]
+            sheet = builds.resolve_stats(champ, 16, ids, self.pool, self.effects, kit=kit)
+            args = (sheet, kit, builds.merge_effects(ids, self.effects), 16,
+                    builds.skill_ranks(16, builds.kit_max_order(kit)), hp, armor, mr,
+                    builds.FIGHT_LIMIT)
+            full = builds.simulate_both(*args, breakdown=False)
+            at = full["ttk_exp"]
+            fights = sorted(f["ttk"] for f in (full["ult"], full["no_ult"]))
+            seen.add((full["ult_share"] == 1.0, full["ult_pressed"]))
+            for stop in (0.5 * fights[0], 0.999 * fights[0], 1.001 * fights[0], 0.999 * at,
+                         1.001 * at, 0.999 * fights[1], 1.001 * fights[1], 3 * fights[1]):
+                cut = builds.simulate_both(*args, breakdown=False, stop_after=stop)
+                if cut is None:
+                    self.assertGreater(at, stop, (tokens, stop))
+                    continue
+                if at <= stop:
+                    self.assertEqual({k: cut[k] for k in self.RANKS},
+                                     {k: full[k] for k in self.RANKS}, (tokens, stop))
+                else:  # past the bound: whatever it says, it cannot place
+                    self.assertGreater(cut["ttk_exp"], stop, (tokens, stop))
+            # inside the bound the pair is never dropped
+            self.assertIsNotNone(builds.simulate_both(*args, breakdown=False,
+                                                      stop_after=at * (1 + 1e-9)))
+        # the cases cover an ult pressed and one held, up always and up sometimes
+        self.assertEqual(seen, {(False, True), (False, False), (True, True)})
+
+    RANKS = ("ttk", "ttk_exp", "ttk_eff", "total", "dps", "hp_left")
+
+
 def fake_vlad():
     """A Vladimir-shaped champion snapshot (patch 16.17 ddragon values)."""
     dd = {"name": "Vladimir", "stats": {
@@ -1000,12 +1172,22 @@ class TestVladimirEngine(unittest.TestCase):
         off = self.sim(16, ["riftmaker"], effects=flat, **args)
         self.assertAlmostEqual(ratio("Q"), 1.04)
         self.assertAlmostEqual(ratio("Q empowered"), 1.08)
-        # The clock starts at the first damage dealt, not at t=0: with the ult
-        # opening the fight the first hit is Q at 0.25 (R's cast lockout), so
-        # Hemoplague's burst at 4.0 has been in combat 3.75s, three stacks
+        # Hemoplague has no cast time, so with the ult opening the fight the
+        # first hit is still Q at 0: the burst at 4.0 has been in combat 4s,
+        # four stacks
         on = self.sim(16, ["riftmaker"], hp=100_000, armor=0, mr=0, duration=4.0)
         off = self.sim(16, ["riftmaker"], hp=100_000, armor=0, mr=0, duration=4.0,
                        effects=flat)
+        self.assertAlmostEqual(ratio("R"), 1.08)
+        # The stacks count from the first damage dealt, not from t=0: an ult
+        # with a 0.25s cast time holds Q until then, so the burst at 4.0 has
+        # been in combat 3.75s, three stacks
+        slow = copy.deepcopy(self.kit)
+        slow["abilities"]["R"]["castTimeS"] = 0.25
+        on = self.sim(16, ["riftmaker"], hp=100_000, armor=0, mr=0, duration=4.0,
+                      kit=slow)
+        off = self.sim(16, ["riftmaker"], hp=100_000, armor=0, mr=0, duration=4.0,
+                       effects=flat, kit=slow)
         self.assertAlmostEqual(ratio("R"), 1.06)
 
     def test_never_attacks(self):
@@ -1361,10 +1543,10 @@ class TestTwitchEngine(unittest.TestCase):
         self.assertEqual(self.sim(16, [], duration=5.6, kit=calm)["attacks"], 5)
 
     def test_spray_and_pray_adds_bonus_ad_for_six_seconds(self):
-        # R at 0 from camouflage (the standard 0.25 s lockout), the cask at 0
-        # (another): the first auto at 0.5 deals base AD + 60. Contaminate at
-        # 2.0 reads the bonus AD too: 60 + 6 x (35 + 0.35 x 60) = 396; its
-        # lockout moves the auto due at 2.672 to 2.922.
+        # R at 0 from camouflage: it has no cast time, so the fight opens as
+        # it does without it and the first auto, at 0, deals base AD + 60.
+        # Contaminate at 2.0 reads the bonus AD too: 60 + 6 x (35 + 0.35 x
+        # 60) = 396; its lockout moves the auto due at 2.422 to 2.672.
         r = self.sim(16, [], duration=0.5, use_ult=True)
         self.assertEqual(r["attacks"], 1)
         self.assertAlmostEqual(r["breakdown"]["auto"], self.ad16 + 60)
@@ -1373,7 +1555,7 @@ class TestTwitchEngine(unittest.TestCase):
         self.assertEqual(r["attacks"], 4)
         self.assertAlmostEqual(r["breakdown"]["E"], 396.0)
         self.assertAlmostEqual(r["breakdown"]["auto"], 4 * (self.ad16 + 60))
-        # past 6 s the autos are back to the sheet's AD (the one at 6.542
+        # past 6 s the autos are back to the sheet's AD (the one at 6.292
         # already is) and the second Contaminate at 10.0 reads no bonus
         r = self.sim(16, [], duration=12.0, use_ult=True)
         self.assertEqual(r["attacks"], 14)
@@ -1968,15 +2150,28 @@ class TestScenarioCache(unittest.TestCase):
         self.assertTrue(d["rows"])
         for r in d["rows"]:
             self.assertEqual(len(r["items"]), 6)
-            self.assertAlmostEqual(sum(r["breakdown"].values()), r["total"],
-                                   delta=len(r["breakdown"]))  # rounding
-            # every fight of the tier is under vs, keyed by the target name;
-            # the row's own is the squishy one
+            # every target of the tier is under vs, keyed by its name; the
+            # row's own is the squishy one
             self.assertEqual(list(r["vs"]), ["squishy", "bruiser", "tank"])
             v = r["vs"]["squishy"]
             self.assertEqual((v["ttkExp"], v["dps"], v["total"]),
                              (r["ttkExp"], r["dps"], r["total"]))
-            self.assertEqual(v["breakdown"], r["breakdown"])
+            # a target is two fights, with the ult and without it, each with
+            # its own breakdown; the row keeps none of its own
+            self.assertNotIn("breakdown", r)
+            for fight in (v["ult"], v["noUlt"]):
+                self.assertAlmostEqual(sum(fight["breakdown"].values()), fight["total"],
+                                       delta=len(fight["breakdown"]))  # rounding
+            # what the two rank as: the fight without the ult when pressing
+            # it is no better, and a time between the two when it is
+            self.assertGreater(v["ultShare"], 0)
+            self.assertLessEqual(v["ultShare"], 1)
+            if v["ultPressed"]:
+                self.assertLess(v["ult"]["ttkExp"], v["noUlt"]["ttkExp"] + 0.005)
+                self.assertGreaterEqual(v["ttkExp"], v["ult"]["ttkExp"])
+                self.assertLessEqual(v["ttkExp"], v["noUlt"]["ttkExp"])
+            else:
+                self.assertEqual(v["ttkExp"], v["noUlt"]["ttkExp"])
             self.assertGreaterEqual(v["loss"], 1.0)
             # one kill time a fight, the one the build is ranked by, and the
             # DPS is the damage over it (both rounded here)
@@ -2075,10 +2270,20 @@ class TestScenarioCache(unittest.TestCase):
         short = [r for r in rows if r["ttkExp"] is None]
         self.assertTrue(kills and short)
         self.assertEqual(rows, kills + short)
-        # a kill inside the limit is the same fight, in the same place
+        # a kill inside the limit is the same pair of fights, in the same
+        # place. A build has to kill both ways to count as a kill, and the
+        # fight without the ult is never the faster of a pair it is pressed
+        # in: a build kills inside the limit when that fight does
         strip = lambda r: {k: v for k, v in r.items() if k not in ("rank", "vs", "buyOrder")}
-        self.assertEqual([strip(r) for r in kills],
-                         [strip(r) for r in full if r["ttkExp"] < limit])
+        inside = [r for r in full if r["vs"]["tank"]["noUlt"]["ttkExp"] < limit]
+        self.assertEqual([strip(r) for r in kills], [strip(r) for r in inside])
+        # the ult is why some builds are quicker than the limit and still
+        # miss it: with the ult they kill in time, without it they do not
+        late = [r for r in full if r["ttkExp"] < limit and r not in inside]
+        self.assertTrue(late)
+        for r in late:
+            self.assertTrue(r["vs"]["tank"]["ultPressed"])
+            self.assertLess(r["vs"]["tank"]["ult"]["ttkExp"], limit)
         totals = [r["total"] for r in short]
         self.assertEqual(totals, sorted(totals, reverse=True))
         hp = builds.SCENARIOS[key]["targetHp"]
@@ -2187,14 +2392,14 @@ class TestScenarioCache(unittest.TestCase):
 
 
 class TestSimCommand(unittest.TestCase):
-    """`cli.py builds sim`: one fight, in the dashboard's words."""
+    """`cli.py builds sim`: one build's fights, in the dashboard's words."""
 
     def run_sim(self, **kw):
         args = SimpleNamespace(
-            name="kayle", level=16, patch=None, max_order=None, no_ult=False,
+            name="kayle", level=16, patch=None, max_order=None,
             prestacked=False, items=["Berserker's Greaves", "Yun Tal Wildarrows"],
             **{**dict(target_hp=2800, armor=110, mr=60, target_bonus_hp=300,
-                      duration=builds.FIGHT_LIMIT), **kw})
+                      duration=builds.FIGHT_LIMIT, no_ult=False), **kw})
         out = io.StringIO()
         with redirect_stdout(out):
             builds.cmd_sim(args)
@@ -2203,21 +2408,53 @@ class TestSimCommand(unittest.TestCase):
     def test_a_fight_runs_to_the_kill_inside_its_limit(self):
         out = self.run_sim()
         self.assertIn("vs 2800hp 110armor 60mr, 120s at most", out)
-        died = re.search(r"\(target dies at (\d+\.\d\d)s\)", out)
-        self.assertTrue(died, out)
-        # a limit the fight outlasts: said as it is on the Builds tab
-        cut = self.run_sim(duration=float(died.group(1)) / 2)
-        self.assertRegex(cut, r"\(can't kill in [\d.]+s: \d+ hp left\)")
+        died = re.findall(r"\(target dies at (\d+\.\d\d)s\)", out)
+        self.assertEqual(len(died), 2, out)  # with the ult, and without it
+        # a limit both fights outlast: said as it is on the Builds tab
+        cut = self.run_sim(duration=min(map(float, died)) / 2)
+        self.assertEqual(len(re.findall(r"\(can't kill in [\d.]+s: \d+ hp left\)", cut)), 2)
+        self.assertIn("Ranked as unable to kill in", cut)
         self.assertNotIn("survive", out + cut)
+
+    def test_both_fights_are_shown_under_what_they_rank_as(self):
+        out = self.run_sim()
+        ranked = re.search(r"^Ranked at (\d+\.\d\d)s: R is up for (\d+)% of fights, and "
+                           r"pressing it is (the better fight|no better, so it is held)\.$",
+                           out, re.M)
+        self.assertTrue(ranked, out)
+        # rank 3 at level 16, no haste: an 80 s cooldown
+        self.assertEqual(ranked.group(2), "69")
+        with_ult, without = map(float, re.findall(r"target dies at (\d+\.\d\d)s", out))
+        self.assertLess(out.index("R pressed at the opening:"), out.index("R not pressed:"))
+        at = float(ranked.group(1))
+        if "better" in ranked.group(3):
+            self.assertLess(with_ult, without)
+            self.assertTrue(with_ult <= at <= without, out)
+        else:
+            self.assertEqual(at, without)
+        # a build that never has one fights once, and says nothing of it
+        alone = self.run_sim(no_ult=True)
+        self.assertEqual(len(re.findall(r"target dies at", alone)), 1)
+        self.assertNotIn("Ranked", alone)
+        self.assertNotIn("pressed", alone)
+        self.assertIn(f"(target dies at {without:.2f}s)", alone)
 
     # a build with an execute: the fight the engine ran ends at 3.00s, and the
     # kill time it is ranked at is 3.40s
     EXECUTE = {"ttk": 3.0, "ttk_exp": 3.4, "ttk_eff": 2.9, "total": 1500.0,
                "dps": 500.0, "attacks": 5, "phantom_hits": 0, "hp_left": 0.0,
                "breakdown": {"auto": 1400.0, "execute": 100.0}}
+    RANKS = ("ttk", "ttk_exp", "ttk_eff", "total", "dps", "hp_left")
+
+    @classmethod
+    def alone(cls, fight):
+        """`fight` as simulate_both returns it for a build without an ult."""
+        return {**{k: fight[k] for k in cls.RANKS}, "ult_share": 0.0,
+                "ult_pressed": False, "ult": None, "no_ult": fight}
 
     def test_a_fight_has_one_kill_time_and_its_dps_is_over_it(self):
-        with mock.patch.object(builds, "simulate", return_value=self.EXECUTE):
+        with mock.patch.object(builds, "simulate_both",
+                               return_value=self.alone(self.EXECUTE)):
             out = self.run_sim()
         self.assertIn("1500 damage, 441 DPS (target dies at 3.40s)", out)
         self.assertNotIn("3.00", out)
@@ -2229,8 +2466,8 @@ class TestSimCommand(unittest.TestCase):
                for name in ("Berserker's Greaves", "The Collector")]
         short = dict(self.EXECUTE, ttk=None, ttk_exp=None, ttk_eff=None,
                      total=960.0, dps=8.0, hp_left=540.0)
-        ranked = {"target": [(ids, {"gold": 4100}, {"target": self.EXECUTE}),
-                             (ids[:1], {"gold": 1100}, {"target": short})]}
+        ranked = {"target": [(ids, {"gold": 4100}, {"target": self.alone(self.EXECUTE)}),
+                             (ids[:1], {"gold": 1100}, {"target": self.alone(short)})]}
         args = SimpleNamespace(
             name="kayle", level=16, patch=None, max_order=None, no_ult=False,
             prestacked=False, pool=None, require=None, budget=None, slots=2,
@@ -2564,7 +2801,7 @@ class TestBootsClasses(unittest.TestCase):
         for ids, sheet, rs in rows:
             by_rest.setdefault(tuple(ids[1:]), {})[ids[0]] = (
                 sheet["gold"], rs["t"]["total"], rs["t"]["ttk_exp"],
-                rs["t"]["breakdown"])
+                rs["t"]["ult"]["breakdown"], rs["t"]["no_ult"]["breakdown"])
         for rest, per_boots in by_rest.items():
             self.assertEqual(set(per_boots), set(builds.BOOTS), rest)
             for a in per_boots:
@@ -2632,11 +2869,13 @@ class TestEnumeratorPruning(unittest.TestCase):
     def test_pruned_pass_ranks_like_an_unpruned_one(self):
         lists, count = self.enum()
         self.assertSameRanking(lists, count)
-        # and the rows carry every fight in full, breakdown included
+        # and the rows carry both fights against every target in full,
+        # breakdowns included
         for k in self.keys:
             for _, _, rs in lists[k]:
                 for t in self.targets:
-                    self.assertTrue(rs[t]["breakdown"], (k, t))
+                    for fight in ("ult", "no_ult"):
+                        self.assertTrue(rs[t][fight]["breakdown"], (k, t, fight))
 
     def test_forked_pass_ranks_like_a_sequential_one(self):
         with mock.patch.object(builds, "FORK_ABOVE", 0):
@@ -2998,12 +3237,13 @@ class TestBootsPartitions(unittest.TestCase):
                          self.fight("kayle", self.kayle, [3047, *calm]))
         # with one, the 10 extra move speed charges it sooner: against a
         # target that outlives the fight, a proc lands earlier or once more
-        # (the tank dummy dies before the two builds part ways, and a single
-        # fight length can end between two procs)
+        # (the tank dummy dies before the two builds part ways, which takes
+        # them half a minute, and a single fight length can end between two
+        # procs)
         self.assertTrue(any(
             self.fight("kayle", self.kayle, [3009, *charged], hp=1e6, duration=d)
             != self.fight("kayle", self.kayle, [3047, *charged], hp=1e6, duration=d)
-            for d in (5, 10, 15, 20, 25, 30)))
+            for d in (10, 20, 30, 40, 50, 60)))
         for d in (5, 15, 30):
             self.assertEqual(self.fight("kayle", self.kayle, [3009, *calm], hp=1e6, duration=d),
                              self.fight("kayle", self.kayle, [3047, *calm], hp=1e6, duration=d))
