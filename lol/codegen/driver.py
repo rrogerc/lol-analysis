@@ -365,6 +365,26 @@ def cast_floor(cast_time):
     return min([x for x in stated if 0.05 <= x <= v] + [float(v)])
 
 
+# A cast time the wiki states as a share of the champion's windup ("100% of
+# Smolder's windup time"): attack speed shortens it as it does the windup.
+WINDUP_CAST = re.compile(r"(\d+(?:\.\d+)?)% of [^|{}]*windup time", re.I)
+
+
+def windup_floor(cast_time, kit):
+    """The shortest a cast timed by the windup gets: its share of the
+    champion's windup (the kit's attack.windupFraction) at the attack speed
+    cap. None for any other cast time, or a kit the script has not given its
+    attack block yet."""
+    if not isinstance(cast_time, dict):
+        return None
+    m = WINDUP_CAST.search(str(cast_time.get("quote") or ""))
+    windup = ((kit or {}).get("attack") or {}).get("windupFraction")
+    if not m or isinstance(windup, bool) or not isinstance(windup, (int, float)):
+        return None
+    from lol import builds
+    return float(m.group(1)) / 100 * windup / builds.AS_CAP
+
+
 def sheet_cast_times(slug):
     """{slot: seconds} from Riot's own file (`mCastTime`, which sources.py
     carries into the numbers sheet). The wiki states a cast time for more
@@ -387,9 +407,11 @@ def sheet_cast_times(slug):
 def cast_floors(kit, dossier, slug=None):
     """{slot: seconds} for the abilities that have a cast time: the wiki's, as
     the dossier records it. Where the wiki says nothing at all (not "none",
-    nothing), Riot's own file fills in. Either way the kit overrides one by
-    listing `gen.<slot>.castTimeS` under "assumed" (another form is the one
-    cast, the effect starts with the cast): then the kit's number is used."""
+    nothing), Riot's own file fills in. A cast time the wiki gives as a share
+    of the windup counts at the attack speed cap (`windup_floor`). Either way
+    the kit overrides one by listing `gen.<slot>.castTimeS` under "assumed"
+    (another form is the one cast, the effect starts with the cast): then the
+    kit's number is used."""
     assumed = {a.get("path") for a in kit.get("assumed") or [] if isinstance(a, dict) and a.get("why")}
     riot = sheet_cast_times(slug) if slug else {}
     floors = {}
@@ -398,6 +420,9 @@ def cast_floors(kit, dossier, slug=None):
         floor = cast_floor(ab.get("castTime")) if isinstance(ab, dict) else 0.0
         if floor == 0 and not isinstance((ab or {}).get("castTime"), dict):
             floor = riot.get(slot, 0.0)
+        windup = windup_floor((ab or {}).get("castTime"), kit)
+        if windup is not None and floor > 0:
+            floor = windup
         if f"gen.{slot}.castTimeS" in assumed:
             own = ((kit.get("gen") or {}).get(slot) or {}).get("castTimeS")
             own = [own] if isinstance(own, (int, float)) and not isinstance(own, bool) else own

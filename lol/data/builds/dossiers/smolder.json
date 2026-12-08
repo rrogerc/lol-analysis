@@ -22,15 +22,16 @@
         {
          "stat": "critChance",
          "per": 1,
-         "coef": 1.2
+         "coef": 1.4
         }
        ]
       }
      ],
-     "quote": "Deals {{as|'''bonus''' magic damage}} equal to {{critical damage|25 to 55|0 to 30|critScaling=true}} {{as|of ''Dragon Practice'' stacks|buzzword3}}.",
+     "quote": "Deals {{as|'''bonus''' magic damage}} equal to {{critical damage|25 to 60|0 to 35|critScaling=true}} {{as|of ''Dragon Practice'' stacks|buzzword3}}.",
      "bin": [
       "SmolderP#Passive_QDamageIncrease"
-     ]
+     ],
+     "binNote": "SmolderP#Passive_QDamageIncrease is (0.25 x stacks) x (1 + 1.4 x critChance x (critDamage - 1)): at the 200% base critical strike damage, 25% of stacks rising to 60% at 100% critical strike chance, the wiki's 25 to 60."
     },
     {
      "id": "p_w_bonus",
@@ -65,16 +66,16 @@
         {
          "stat": "critChance",
          "per": 1,
-         "coef": 0.6
+         "coef": 0.75
         }
        ]
       }
      ],
-     "quote": "Attacks each deal {{as|'''bonus''' magic damage}} equal to {{critical damage|8 to 12.8|0 to 4.8|critScaling=true}} {{as|of ''Dragon Practice'' stacks|buzzword3}}.",
+     "quote": "Attacks each deal {{as|'''bonus''' magic damage}} equal to {{critical damage|8 to 14|0 to 6|critScaling=true}} {{as|of ''Dragon Practice'' stacks|buzzword3}}.",
      "bin": [
       "SmolderP#EBonusDamage"
      ],
-     "binNote": "The 0.6 crit-scaling coefficient (0.6 x critChance x (critDamage-1)) is a hardcoded literal inside the SmolderP#EBonusDamage calculation, not exposed as its own named SmolderP data value (unlike QCritRatio for Q); the wiki's 8 to 12.8 / 0 to 4.8 crit range confirms this constant matches."
+     "binNote": "The 0.75 crit-scaling coefficient of SmolderP#EBonusDamage ((0.08 x stacks) x (1 + 0.75 x critChance x (critDamage - 1))) is a literal inside the calculation, not a named data value as QCritRatio is for Q; the wiki's 8 to 14 / 0 to 6 at the 200% base critical strike damage confirms it."
     }
    ],
    "mechanics": [
@@ -474,11 +475,11 @@
      "damageType": "physical",
      "by": "rank",
      "base": [
-      10,
-      35,
-      60,
-      85,
-      110
+      25,
+      50,
+      75,
+      100,
+      125
      ],
      "terms": [
       {
@@ -490,7 +491,7 @@
        "coef": 0.8
       }
      ],
-     "quote": "{{ap|10 to 110}} {{as|(+ 50% '''bonus''' AD)}} {{as|(+ 80% AP)}}",
+     "quote": "{{ap|25 to 125}} {{as|(+ 50% '''bonus''' AD)}} {{as|(+ 80% AP)}}",
      "bin": [
       "SmolderW#ExplosionDamage"
      ]
@@ -503,17 +504,17 @@
      "affectsDamageFight": true
     },
     {
-     "claim": "Subsequent explosions against the same target deal 75% of the previous explosion's damage, so repeated hits on the dummy decay.",
+     "claim": "An explosion deals 75% of the previous explosion's damage to a target that an earlier explosion already hit: several champions hit by one glob. A single target takes one explosion per cast, at full damage.",
      "quote": "subsequent explosions against the same target dealing 75% damage of the previous explosion's damage",
      "affectsDamageFight": true
     },
     {
-     "claim": "The glob slows down in missile speed after traveling a distance, changing time to hit.",
+     "claim": "The glob slows down after travelling about 1200 units (travel time, not modeled).",
      "quote": "slowing down in missile speed after travelling {{tt|1200|estimated}} units",
-     "affectsDamageFight": true
+     "affectsDamageFight": false
     },
     {
-     "claim": "Smolder cannot basic attack for a brief moment after the cast, delaying on-hit follow-up.",
+     "claim": "Smolder cannot declare basic attacks for a brief moment after the cast time; the wiki does not say how long.",
      "quote": "Smolder can't declare basic attacks for a brief moment after the cast time.",
      "affectsDamageFight": true
     },
@@ -720,20 +721,20 @@
      "by": "rank",
      "base": [
       100,
-      135,
-      170
+      175,
+      250
      ],
      "terms": [
       {
        "stat": "bonusAd",
-       "coef": 0.5
+       "coef": 0.75
       },
       {
        "stat": "ap",
        "coef": 0.75
       }
      ],
-     "quote": "{{ap|100 to 170}} {{as|(+ 50% '''bonus''' AD)}} {{as|(+ 75% AP)}}",
+     "quote": "{{ap|100 to 250}} {{as|(+ 75% '''bonus''' AD)}} {{as|(+ 75% AP)}}",
      "bin": [
       "SmolderR#MomHealCalc"
      ]
@@ -790,6 +791,20 @@
       "SmolderR#TooltipOnly_TotalSweetspotDamage",
       "SmolderR.SweetspotPercentageIncrease"
      ]
+    },
+    {
+     "id": "r_4",
+     "meaning": "delay from the cast until Smolder's mother appears and exhales the wave",
+     "role": "duration",
+     "damageType": null,
+     "by": "const",
+     "base": 1,
+     "terms": [],
+     "quote": "causing her to exhale a wave of fire starting from behind him and towards the target direction",
+     "bin": [
+      "SmolderR.MomSpawnDelay"
+     ],
+     "binNote": "The wiki states no delay (its 'Effect at cast time start' note says where the ability is cast from: wherever Smolder stood when the cast began). Riot's file has MomSpawnDelay = 1 s before the mother spawns behind Smolder; the wave then crosses MomDistBehindOffset = 600 units at 1700 units a second to reach him."
     }
    ],
    "mechanics": [
@@ -811,6 +826,11 @@
     {
      "claim": "The heal applies to Smolder regardless of whether the wave hits an enemy.",
      "quote": "The wave {{tip|heal|heals}} '''Smolder'''",
+     "affectsDamageFight": false
+    },
+    {
+     "claim": "The wave is cast from wherever Smolder stood at the start of the cast time.",
+     "quote": "{{Effect at cast time start}}",
      "affectsDamageFight": false
     }
    ],
@@ -834,10 +854,6 @@
     {
      "ref": "SmolderR.SlowAmount",
      "reason": "utility"
-    },
-    {
-     "ref": "SmolderR.MomSpawnDelay",
-     "reason": "range-or-geometry"
     },
     {
      "ref": "SmolderR.SweetspotPercentageIncrease",
@@ -892,7 +908,7 @@
     "W",
     "E"
    ],
-   "note": "Dragon Practice stacks accumulate permanently (from champion-ability hits and Q kills), have no stated cap or expiry, and directly scale P's onhit-rider damage on Q/W/E plus gate Q's tier1/2/3 unlocks at 25/125/225 stacks and E's extra-bolt count. A 15s damage fight needs an assumed stack trajectory/starting value."
+   "note": "Dragon Practice stacks never cap or expire. They scale the magic riders on Q, W's explosion and E's bolts, E's bolt count, and unlock Q's tiers at 25, 125 and 225. A fight starts from the stacks a Smolder holds at its level (measured, not stated by the sources) and gains one per champion hit: Q, W (first hit), E (once per cast), R."
   },
   {
    "id": "onhit-rider",
@@ -901,135 +917,95 @@
     "W",
     "E"
    ],
-   "note": "P adds bonus magic damage scaled by current Dragon Practice stacks to every Q hit, every W explosion, and every E bolt, on top of each ability's own damage."
+   "note": "Each basic ability's damage carries bonus magic damage from the stacks: 25% (Q, scaling to 60% with crit), 55% (each W explosion), 8% (each E bolt, scaling to 14%)."
   },
   {
    "id": "crit-interaction",
    "abilities": [
     "Q",
-    "E"
+    "P"
    ],
-   "note": "Q's physical damage and P's Q/E bonus damage both scale with critChance x (critDamage-1) even though Q/E are not basic attacks."
+   "note": "Q's physical damage (x 1 + 0.75 x crit x (critDamage - 1)) and the Q and E riders (1.4 and 0.75) scale with crit chance and crit damage as a fixed multiplier: no roll."
+  },
+  {
+   "id": "attack-speed-interaction",
+   "abilities": [
+    "Q"
+   ],
+   "note": "Q's cast time is Smolder's windup, so attack speed shortens it. Q also applies on-hit effects and triggers on-attack effects (the wiki's Attack effects page lists it under both): item on-hits, Spellblade, Kraken Slayer, Guinsoo's Rageblade, Energized, Navori Flickerblade and Yun Tal Wildarrows ride it like an attack."
   },
   {
    "id": "dot",
    "abilities": [
     "Q"
    ],
-   "note": "At 225+ stacks Q applies a 3s true-damage burn based on target max HP; repeat applications stack damage without refreshing the timer."
+   "note": "From 225 stacks each Q burns for 3 s, ticking each second, for 2.5% of maximum health per 100 bonus AD plus 0.5% per 100 stacks, as true damage; applications stack without refreshing."
   },
   {
    "id": "execute-or-threshold",
    "abilities": [
     "Q"
    ],
-   "note": "The tier-3 burn executes enemy champions once Smolder's own damage (including the burn tick) would drop them below 6.5% max HP."
-  },
-  {
-   "id": "conditional-damage",
-   "abilities": [
-    "W"
-   ],
-   "note": "Each subsequent W explosion against the same target deals 75% of the prior explosion's damage, so repeated hits on one dummy decay."
+   "note": "A burning champion is executed by any of Smolder's damage that leaves it below 6.5% of its maximum health, the burn's own ticks included."
   },
   {
    "id": "charge-or-channel",
    "abilities": [
     "E"
    ],
-   "note": "E is a 1.25s channel that auto-fires up to 5(+stacks) bolts at the nearest/lowest-HP visible enemy and ends immediately if another ability is cast or Smolder is immobilized."
-  },
-  {
-   "id": "positional-assumption",
-   "abilities": [
-    "Q",
-    "R"
-   ],
-   "note": "Q tier-2 fires 2(+stacks/125) bolts in a 15deg arc that explode at max range - unclear how many converge on a single dummy. R's 125-unit-wide center sweetspot gives 50% more damage - unclear whether a single stationary dummy is assumed to stand in the center line."
-  },
-  {
-   "id": "resource-budget",
-   "abilities": [
-    "Q",
-    "W",
-    "E",
-    "R"
-   ],
-   "note": "Mana costs (25 flat / 50-70 by rank / 65 flat / 100 flat) against a low base mana pool could cap the achievable cast count inside 15s, especially with W ranking up in cost."
-  },
-  {
-   "id": "defensive-only",
-   "abilities": [
-    "Q",
-    "R"
-   ],
-   "note": "Q's 50%-effectiveness lifesteal and R's self-heal change Smolder's own sustain, not damage dealt to a stationary non-retaliating dummy; in the survival fight they only matter if Smolder himself is attacking (not defending), so a damage-only dummy fight never reads them."
+   "note": "E is a 1.25 s flight with no cast time: Smolder cannot attack during it, and casting another ability ends it. Its bolts replace the attacks the flight costs."
   }
  ],
  "needsBespoke": {
   "value": false,
-  "why": "The kit is expressible with infinite-scaling (Dragon Practice) feeding onhit-rider, conditional-damage, dot/execute-or-threshold, and charge-or-channel primitives, provided the simulator can assume a stack trajectory and resolve the tier-1/2/3 stack-gated unlocks as threshold checks on that scaling stack value."
+  "why": "Everything is expressible in the generated driver: the stack count is a by-level table, Q's attack-like item effects are applied by the driver from the build's item effects as Aphelios's abilities do."
  },
  "unsettled": [
   {
-   "question": "How many of Q's tier-2 arc bolts (2 + 0.008xstacks, rounded up) can land on a single stationary dummy in a no-geometry damage fight?",
+   "question": "How many Dragon Practice stacks does Smolder hold when a fight at a given level starts? The sources state none, and Q's burn and execute only exist from 225.",
    "options": [
-    "All bolts are assumed to hit the single target (treat as pure multi-hit damage)",
-    "Only one bolt is assumed to reach a single target given the 15deg spread angle",
-    "Simulator should just use the base fireball+explosion damage and ignore tier-2 bolts entirely for a single-target dummy"
+    "The median stacks of Smolders at that level, measured from 16.22 and 16.23 kill recaps: the Q rider's magic damage over the fireball's physical damage, with both sides' resistances from the minute frames (133 at level 10, 210 at 13, 262 at 15, 318 at 17, 365 at 18).",
+    "A fixed showcase number, such as 225 at every level.",
+    "Zero, counting only the stacks gained in the fight."
    ],
    "impact": "high"
   },
   {
-   "question": "What Dragon Practice stack count should the 15s damage fight assume Smolder starts with / ramps to, given stacks are uncapped and gate Q's entire tier system (25/125/225) plus scale P's onhit-rider damage on every ability?",
+   "question": "Does Q proc Spellblade (Sheen, Essence Reaver, Trinity Force)? The Q page says it applies on-hit effects but names no item.",
    "options": [
-    "Start at 0 stacks and only count stacks actually generated by hits during the simulated 15s",
-    "Pre-load to a 'typical mid-game' stack count (e.g. enough to be tier 2 or tier 3) to represent a realistic fight state",
-    "Pre-load to exactly one threshold (e.g. 225) to showcase the full kit"
+    "Yes: the wiki's Attack effects page lists Super Scorcher Breath among the abilities that apply on-hit effects and lists every Spellblade item as an on-hit effect, so a Q primes Spellblade by being cast and spends it with its hit, as Mystic Shot does.",
+    "No: Spellblade needs a basic attack, so only the attack after a Q is empowered."
    ],
    "impact": "high"
   },
   {
-   "question": "Does a single Q cast that lands its fireball, tier-1 explosion, and tier-2 bolts on the same target grant more than one Dragon Practice stack, given W and E explicitly cap themselves to one stack per cast but the sources never state an equivalent cap for Q?",
+   "question": "When does MMOOOMMMM!'s wave hit? The wiki states no delay; Riot's file has MomSpawnDelay = 1 s and a wave that starts 600 units behind Smolder at 1700 units a second.",
    "options": [
-    "Q is capped to one stack per cast per target like W/E (unstated but implied by symmetry)",
-    "Q grants one stack per distinct sub-effect (fireball, explosion, each bolt) that connects with the target",
-    "Q only grants a stack via its explicit kill-related bin note (in-flight kill / burn kill) and never from merely hitting a living target"
+    "1 s after the cast begins (the spawn delay), the wave's travel not modeled.",
+    "At the cast, like an ability with no stated delay."
    ],
    "impact": "medium"
   },
   {
-   "question": "When a Q cast itself grants a Dragon Practice stack (by hitting the target), does that cast's own P onhit-rider bonus damage use the pre-hit stack count or the post-hit (incremented) stack count?",
+   "question": "When do E's bolts fire? The sources give their number and the flight's 1.25 s but no cadence.",
    "options": [
-    "Uses stack count before this cast's stack gain (rider computed first, stack added after)",
-    "Uses stack count after this cast's stack gain (stack added, then rider computed)"
+    "Evenly over the flight, the first at the cast.",
+    "At a fixed rate tied to attack speed."
    ],
-   "impact": "medium"
-  },
-  {
-   "question": "Does W's 75%-of-previous explosion damage decay against a given target persist across separate W casts for the whole 15s fight, or reset with each new cast (i.e. does 'previous explosion' only refer to earlier explosions within the same cast, which is moot since W only produces one explosion per hit)?",
-   "options": [
-    "Decay is per-target and persists for the whole fight (each W cast's single explosion is 75% of the prior cast's explosion on that same target)",
-    "Decay only applies within-cast and effectively never triggers for a single-target dummy since each W cast produces only one explosion on it"
-   ],
-   "impact": "medium"
+   "impact": "low"
   }
  ],
  "rotation": {
   "proposal": [
-   "Assume all cooldowns are available at fight start; open with R immediately since it has by far the longest cooldown (100-120s) and will not come off cooldown again within the 15s window.",
-   "Follow with W for its glob damage plus the on-champion-hit explosion, then weave in a basic attack.",
-   "Cast Q as soon as it is off cooldown and keep recasting it every time it comes off cooldown for the rest of the fight (lowest cooldown and cost, primary contributor to sustained DPS and Dragon Practice stacks).",
-   "Basic-attack the dummy in every window between Q/W casts to keep attack speed and on-hit effects contributing.",
-   "Cast E only when no other ability needs to be cast during its 1.25s channel, since casting Q, W, or R while E is active ends the channel immediately; let E's automatic bolts finish before weaving the next Q.",
-   "Recast W again when it comes off cooldown (~10-14s CD) if the 15s window allows a second cast.",
-   "Do not recast R (cooldown far exceeds 15s); treat it as a single opening or mid-fight burst."
+   "MMOOOMMMM! opens the fight when the ult is up: 0.75 s of cast time, the wave 1 s after the cast begins, 50% more damage in its center, where a stationary target stands.",
+   "Attacks come first and casts are woven in behind them: a cast whose cast time would hold up the next attack waits for that attack to land.",
+   "Super Scorcher Breath goes out on cooldown, its cast time Smolder's windup; its hit carries the stacks' rider, the build's on-hit and on-attack effects, and from 225 stacks a burn that makes any of Smolder's damage execute below 6.5% health.",
+   "Achooo! goes out on cooldown: glob and explosion, both on the target, the explosion carrying 55% of the stacks as magic damage.",
+   "Flap, Flap, Flap goes out right after an attack when its bolts outdeal the attacks its 1.25 s flight costs and no other cast comes up during it."
   ],
   "questions": [
-   "Should R be front-loaded at the very start of the fight for maximum total casts across the simulation, or is it more representative to delay it slightly so its cast time doesn't overlap with the opening auto-attack/Q weave?",
-   "Given E ends the instant another ability is cast, should the rotation ever interleave E between Q casts, or should E always be scheduled into a gap where no other ability is due for its full 1.25s duration?",
-   "Should the rotation assume Smolder opens at 0 Dragon Practice stacks (worst case for a burst-focused sim) or at some pre-built stack count reflecting a realistic mid-fight state, since this changes whether Q ever reaches tier-1/2/3 within the simulated 15s?",
-   "Is it correct to assume the dummy is always in range and within Q's unusual target-range mechanic (equal to Smolder's attack range, +100% bonus attack range) for every Q cast, or does itemized attack range change how often Q can be used at range vs. melee-adjacent?"
+   "Mana is not spent in this engine: Q every few seconds with W and E on cooldown would run a real bar down over a long fight.",
+   "Tier 1's explosion and tier 2's bolts hit other enemies only (Q hits each enemy once per cast), so a single target never sees them."
   ]
  },
  "filledBy": "sonnet"

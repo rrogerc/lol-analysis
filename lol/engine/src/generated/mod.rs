@@ -11,10 +11,11 @@ use crate::sheet::Sheet;
 pub mod aphelios;
 pub mod jax;
 pub mod kaisa;
+pub mod smolder;
 pub mod varus;
 pub mod zed;
 
-pub const NAMES: [&str; 5] = ["aphelios", "jax", "kaisa", "varus", "zed"];
+pub const NAMES: [&str; 6] = ["aphelios", "jax", "kaisa", "smolder", "varus", "zed"];
 
 #[allow(unused_variables)]
 pub fn build(name: &str, kit: &Kit, sheet: &Sheet, level: i64, ranks: Ranks, prestacked: bool)
@@ -25,6 +26,8 @@ pub fn build(name: &str, kit: &Kit, sheet: &Sheet, level: i64, ranks: Ranks, pre
         "jax" => jax::GenDriver::new(kit, sheet, level, ranks, prestacked)
             .map(|d| Box::new(d) as Box<dyn DriverObj>),
         "kaisa" => kaisa::GenDriver::new(kit, sheet, level, ranks, prestacked)
+            .map(|d| Box::new(d) as Box<dyn DriverObj>),
+        "smolder" => smolder::GenDriver::new(kit, sheet, level, ranks, prestacked)
             .map(|d| Box::new(d) as Box<dyn DriverObj>),
         "varus" => varus::GenDriver::new(kit, sheet, level, ranks, prestacked)
             .map(|d| Box::new(d) as Box<dyn DriverObj>),

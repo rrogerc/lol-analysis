@@ -476,6 +476,23 @@ class TestCastTimes(unittest.TestCase):
         kit["assumed"][0].pop("why")  # a waiver needs its reason
         self.assertEqual(kd.cast_floors(kit, d), {"Q": 0.25, "W": 0.5})
 
+    def test_a_cast_timed_by_the_windup_binds_at_the_attack_speed_cap(self):
+        # Smolder's Super Scorcher Breath: "100% of Smolder's windup time", which
+        # attack speed shortens as it does the windup
+        d = {"abilities": {"Q": {"castTime": {"value": 0.25, "quote":
+                                              "{{as|100% of '''Smolder's''' windup time|as}}"}},
+                           "W": {"castTime": {"value": 0.35, "quote": "{{fd|0.35}}"}},
+                           "E": {}, "R": {}}}
+        kit = {"attack": {"windupFraction": 0.16}}
+        floors = kd.cast_floors(kit, d)
+        self.assertAlmostEqual(floors["Q"], 0.16 / builds.AS_CAP, places=12)
+        self.assertEqual(floors["W"], 0.35)
+        # a kit without its attack block keeps the stated number
+        self.assertEqual(kd.cast_floors({}, d)["Q"], 0.25)
+        # a share of the windup binds at that share
+        d["abilities"]["Q"]["castTime"]["quote"] = "50% of the windup time"
+        self.assertAlmostEqual(kd.cast_floors(kit, d)["Q"], 0.5 * 0.16 / builds.AS_CAP, places=12)
+
     def test_first_landings(self):
         lands = {"R": 0.0, "Q": 0.25, "W mark": 0.5, "E": 0.3, "auto": 0.0, "eclipse": 0.0}
         run = lambda t: {"breakdown": {k: 10.0 for k, at in lands.items() if at <= t}}  # noqa: E731
@@ -1403,6 +1420,278 @@ class TestZedDriver(unittest.TestCase):
         self.assertAlmostEqual(fight["ttk"], self.POP, places=9)
         self.assertEqual(fight["ttk_exp"], fight["ttk"])
         self.assertLess(fight["ttk_eff"], fight["ttk"])
+
+
+class TestSmolderDriver(unittest.TestCase):
+    """Patch 16.23 Smolder kit: Dragon Practice's stacks and riders, Super Scorcher
+    Breath as an attack (its cast time the windup, its hit carrying the build's
+    attack effects), the tier 3 burn and execute, and the woven rotation. Numbers
+    are worked out by hand for a level 16 Smolder (Q > W > E: rank 5 Super Scorcher
+    Breath and Achooo!, rank 3 Flap, Flap, Flap and MMOOOMMMM!, 289 stacks) with no
+    items against a dummy with no resists unless a test says otherwise."""
+
+    AD = 58 + 2.3 * 14.475                       # attack damage at level 16, all of it base
+    AS = 0.638 * (1 + 4 * 14.475 / 100)          # attack speed at level 16
+    PERIOD = 1 / AS
+    QCAST = 0.25 * 0.638 / AS                    # the windup: 0.25 s at base attack speed
+    STACKS = 289                                 # the kit's stacks at level 16
+    Q, GLOB, BLAST = 100.0, 100.0, 125.0         # rank 5, no bonus attack damage or AP
+    BOLT = 20 + 0.3 * AD                         # rank 3, 30% of attack damage
+    WAVE = 350 * 1.5                             # rank 3, at the wave's center
+    LAND = 0.75                                  # MMOOOMMMM!'s cast time
+    HP = 1_000_000
+
+    @classmethod
+    def setUpClass(cls):
+        cls.champ = builds.load_champion("smolder")
+        cls.kit = builds.load_kit("smolder")
+        _, cls.pool = builds.load_items()
+        cls.idx = builds.item_index(cls.pool)
+        cls.effects = builds.load_item_effects()
+
+    def ids(self, tokens):
+        return [builds.resolve_item(self.pool, self.idx, t) for t in tokens]
+
+    def sheet(self, tokens, level=16):
+        return builds.resolve_stats(self.champ, level, self.ids(tokens), self.pool, self.effects,
+                                    kit=self.kit)
+
+    def sim(self, tokens, duration, hp=HP, armor=0, mr=0, level=16, use_ult=True, bonus_hp=0.0):
+        ids = self.ids(tokens)
+        ranks = builds.skill_ranks(level, builds.kit_max_order(self.kit))
+        sh = builds.resolve_stats(self.champ, level, ids, self.pool, self.effects, kit=self.kit)
+        fx = builds.merge_effects(ids, self.effects)
+        return builds.simulate(sh, self.kit, fx, level, ranks, hp, armor, mr, duration,
+                               use_ult=use_ult, target_bonus_hp=bonus_hp)
+
+    def stacks(self, level):
+        return self.kit["gen"]["P"]["stacksByLevel"][level - 1]
+
+    def test_sources_lints_and_fight_checks(self):
+        with open(os.path.join(ks.DOSSIERS_DIR, "smolder.json")) as f:
+            d = json.load(f)
+        chk = ks.Checker("smolder", d, ks.load_sources("smolder", "16.23"))
+        chk.run()
+        self.assertEqual(chk.errors, [])
+        with open(os.path.join(kd.GENERATED_DIR, "smolder.rs")) as f:
+            rs = f.read()
+        self.assertTrue(self.kit["reviewed"])
+        self.assertIn("smolder", builds.kit_champions())  # reviewed, so ranked
+        self.assertEqual(kd.lint_kit(kd.as_written(self.kit), "smolder",
+                                     kd.source_numbers("smolder"), allow_reviewed=True), [])
+        self.assertEqual(kd.lint_driver(rs), [])
+        self.assertEqual(kd.lint_cast_times(self.kit, d, rs, "smolder"), [])
+        errors, facts = kd.fight_checks(self.kit, "smolder", d)
+        self.assertEqual(errors, [])
+        # Super Scorcher Breath's cast is the windup: it binds at the attack speed cap
+        self.assertAlmostEqual(facts["castTimes"]["Q"],
+                               self.kit["attack"]["windupFraction"] / builds.AS_CAP, places=12)
+
+    def test_max_order_and_stacks_by_level(self):
+        self.assertEqual(builds.kit_max_order(self.kit), ("Q", "W", "E"))
+        self.assertEqual(builds.skill_ranks(16, builds.kit_max_order(self.kit)),
+                         {"Q": 5, "W": 5, "E": 3, "R": 3})
+        levels = self.kit["gen"]["P"]["stacksByLevel"]
+        self.assertEqual(len(levels), 18)
+        self.assertEqual(levels, sorted(levels))
+        self.assertEqual(self.stacks(16), self.STACKS)
+        # the burn's 225 falls between the two-item and three-item levels
+        self.assertLess(self.stacks(builds.ITEM_LEVELS[2]), 225)
+        self.assertGreaterEqual(self.stacks(builds.ITEM_LEVELS[3]), 225)
+        # level 1: Super Scorcher Breath at 0 stacks, so no rider
+        self.assertEqual(sorted(self.sim([], 5.0, level=1)["breakdown"]), ["Q", "auto"])
+
+    def test_the_opening_with_the_ult(self):
+        # nothing lands while MMOOOMMMM!'s cast runs
+        self.assertEqual(self.sim([], self.LAND - 1e-6)["total"], 0.0)
+        # then the attack, and Super Scorcher Breath woven in right behind it
+        landed = self.sim([], self.LAND)
+        self.assertEqual(landed["attacks"], 1)
+        bd = landed["breakdown"]
+        self.assertEqual(sorted(bd), ["P", "Q", "auto"])
+        self.assertAlmostEqual(bd["auto"], self.AD, places=9)
+        self.assertAlmostEqual(bd["Q"], self.Q, places=9)
+        self.assertAlmostEqual(bd["P"], 0.25 * self.STACKS, places=9)
+        # Achooo! once the windup is spent: the glob, its explosion, and the rider
+        # from 291 stacks (one from Q's hit, one from the glob's)
+        w_at = self.LAND + self.QCAST
+        self.assertNotIn("W", self.sim([], w_at - 1e-6)["breakdown"])
+        w = self.sim([], w_at + 1e-6)["breakdown"]
+        self.assertAlmostEqual(w["W"], self.GLOB, places=9)
+        self.assertAlmostEqual(w["W explosion"], self.BLAST, places=9)
+        self.assertAlmostEqual(w["P"], 0.25 * 289 + 0.55 * 291, places=9)
+        # the wave 1 s after the cast began, 50% more at its center
+        self.assertNotIn("R", self.sim([], 1.0 - 1e-6)["breakdown"])
+        self.assertAlmostEqual(self.sim([], 1.0)["breakdown"]["R"], self.WAVE, places=9)
+        # Flap, Flap, Flap right behind the second attack: 5 + 2 bolts at 292 stacks
+        # (MMOOOMMMM! hit too), evenly over the 1.25 s flight, the first earning a stack
+        second = self.LAND + self.PERIOD
+        self.assertNotIn("E", self.sim([], second - 1e-6)["breakdown"])
+        first_bolt = self.sim([], second + 1e-6)
+        self.assertEqual(first_bolt["attacks"], 2)
+        self.assertAlmostEqual(first_bolt["breakdown"]["E"], self.BOLT, places=9)
+        last = second + 6 * 1.25 / 7
+        self.assertAlmostEqual(self.sim([], last - 1e-6)["breakdown"]["E"], 6 * self.BOLT, places=9)
+        flight = self.sim([], last + 1e-6)["breakdown"]
+        self.assertAlmostEqual(flight["E"], 7 * self.BOLT, places=9)
+        riders = 0.25 * 289 + 0.55 * 291 + 0.08 * 292 + 6 * 0.08 * 293
+        self.assertAlmostEqual(flight["P"], riders, places=9)
+        # no attack during the flight: the third lands as it ends
+        end = second + 1.25
+        self.assertEqual(self.sim([], end - 1e-6)["attacks"], 2)
+        self.assertEqual(self.sim([], end + 1e-6)["attacks"], 3)
+
+    def test_the_opening_without_the_ult(self):
+        at0 = self.sim([], 0.0, use_ult=False)
+        self.assertEqual(at0["attacks"], 1)
+        self.assertEqual(sorted(at0["breakdown"]), ["P", "Q", "auto"])
+        self.assertAlmostEqual(at0["breakdown"]["P"], 0.25 * self.STACKS, places=9)
+        # Achooo! right after the windup, Flap, Flap, Flap right after the second attack
+        self.assertNotIn("W", self.sim([], self.QCAST - 1e-6, use_ult=False)["breakdown"])
+        self.assertIn("W", self.sim([], self.QCAST + 1e-6, use_ult=False)["breakdown"])
+        self.assertNotIn("E", self.sim([], self.PERIOD - 1e-6, use_ult=False)["breakdown"])
+        self.assertAlmostEqual(self.sim([], self.PERIOD + 1e-6, use_ult=False)["breakdown"]["E"],
+                               self.BOLT, places=9)
+        self.assertNotIn("R", self.sim([], 15.0, use_ult=False)["breakdown"])
+
+    def test_super_scorcher_breaths_cast_time_is_the_windup(self):
+        # attack speed shortens it: with Berserker's Greaves Achooo! follows sooner
+        sh = self.sheet(["berserker's greaves"])
+        qcast = 0.25 * 0.638 / sh["attack_speed"]
+        self.assertLess(qcast, self.QCAST)
+        early = self.sim(["berserker's greaves"], qcast - 1e-6, use_ult=False)["breakdown"]
+        self.assertNotIn("W", early)
+        late = self.sim(["berserker's greaves"], qcast + 1e-6, use_ult=False)["breakdown"]
+        self.assertIn("W", late)
+
+    def test_the_burn_and_the_execute(self):
+        # level 15, 262 stacks: the first Q (at 0 s) burns for 0.5% of maximum health
+        # per 100 stacks over 3 s, a tick each second, as true damage
+        tick = 0.00005 * self.stacks(15) * self.HP / 3
+        self.assertNotIn("Q burn", self.sim([], 1.0 - 1e-6, level=15, use_ult=False)["breakdown"])
+        self.assertAlmostEqual(self.sim([], 1.0, level=15, use_ult=False)["breakdown"]["Q burn"],
+                               tick, places=6)
+        three = self.sim([], 3.0, level=15, use_ult=False)["breakdown"]["Q burn"]
+        self.assertAlmostEqual(three, 3 * tick, places=6)
+        # bonus attack damage adds 2.5% per 100 to it, through armor and magic resistance alike
+        sh = self.sheet(["infinity edge"], level=15)
+        ie_tick = (0.00025 * sh["ad_bonus"] + 0.00005 * self.stacks(15)) * self.HP / 3
+        self.assertAlmostEqual(self.sim(["infinity edge"], 1.0, armor=200, mr=200, level=15,
+                                        use_ult=False)["breakdown"]["Q burn"], ie_tick, places=6)
+        # level 13, 210 stacks: no burn in a short fight
+        self.assertNotIn("Q burn", self.sim([], 8.0, level=13, use_ult=False)["breakdown"])
+        # the burning hit executes on its own: 280 health less the attack, the
+        # fireball and the rider leaves 16.46, under 6.5% (18.2)
+        opening = self.AD + self.Q + 0.25 * self.STACKS
+        fight = self.sim([], 15.0, hp=280, use_ult=False)
+        self.assertAlmostEqual(fight["breakdown"]["Q execute"], 280 - opening, places=9)
+        self.assertEqual(fight["ttk"], 0.0)
+        # and while it burns, so does an attack: 760 health less the opening and
+        # Achooo! (glob, explosion, rider from 291) is 111.41; the second attack
+        # leaves 20.12, under 49.4
+        achoo = self.GLOB + self.BLAST + 0.55 * 291
+        fight = self.sim([], 15.0, hp=760, use_ult=False)
+        self.assertAlmostEqual(fight["breakdown"]["Q execute"], 760 - opening - achoo - self.AD,
+                               places=9)
+        self.assertAlmostEqual(fight["ttk"], self.PERIOD, places=9)
+        # with no burn there is no execute
+        self.assertNotIn("Q execute", self.sim([], 15.0, hp=760, level=13,
+                                               use_ult=False)["breakdown"])
+
+    def test_the_stacks_a_fight_gains_reach_the_burn(self):
+        # level 13 starts at 210 and gains one a hit (Q, W, E once a cast, R): fifteen
+        # hits, a little over 30 s of fighting, bring the first Q at 225
+        self.assertNotIn("Q burn", self.sim([], 30.0, level=13)["breakdown"])
+        self.assertIn("Q burn", self.sim([], 40.0, level=13)["breakdown"])
+
+    def test_crit_scales_the_fireball_and_the_riders(self):
+        items = ["infinity edge", "phantom dancer"]
+        sh = self.sheet(items)
+        c, d = sh["crit_chance"] / 100, sh["crit_damage"] / 100
+        self.assertEqual((c, d), (0.5, 2.3))
+        at0 = self.sim(items, 0.0, use_ult=False)["breakdown"]
+        self.assertAlmostEqual(at0["Q"], (100 + 1.3 * sh["ad_bonus"]) * (1 + 0.75 * c * (d - 1)),
+                               places=9)
+        self.assertAlmostEqual(at0["P"], 0.25 * self.STACKS * (1 + 1.4 * c * (d - 1)), places=9)
+        # E's rider scales with 0.75 of it
+        fight = self.sim(items, 6.0, use_ult=False)["breakdown"]
+        e_hits = fight["E"] / (20 + 0.3 * sh["ad"])
+        self.assertAlmostEqual(e_hits, 7, places=9)
+
+    def test_super_scorcher_breath_carries_the_attack_effects(self):
+        # Essence Reaver: the cast primes Spellblade and the hit spends it
+        sh = self.sheet(["essence reaver"])
+        at0 = self.sim(["essence reaver"], 0.0, use_ult=False)["breakdown"]
+        self.assertAlmostEqual(at0["spellblade"], 1.25 * sh["ad_base"] + 0.5 * sh["crit_chance"],
+                               places=9)
+        # Kraken Slayer counts Q's hit: the attack, Q, then the second attack procs
+        kraken = (150 + 5 * (16 - 8)) * 0.8
+        period = 1 / self.sheet(["kraken slayer"])["attack_speed"]
+        self.assertNotIn("kraken", self.sim(["kraken slayer"], period - 1e-6,
+                                            use_ult=False)["breakdown"])
+        k = self.sim(["kraken slayer"], period + 1e-6, use_ult=False)["breakdown"]["kraken"]
+        # dealt before the proc: everything until then, and the attack itself
+        before = self.sim(["kraken slayer"], period - 1e-6, use_ult=False)["total"]
+        missing = (before + self.sheet(["kraken slayer"])["ad"]) / self.HP
+        self.assertAlmostEqual(k, kraken * (1 + missing), places=9)
+        # Blade of the Ruined King on the attack, then on Q's hit, each on current health
+        bd = self.sim(["blade of the ruined king"], 0.0, use_ult=False)["breakdown"]
+        sh = self.sheet(["blade of the ruined king"])
+        hp = self.HP - sh["ad"]
+        first = 0.06 * hp
+        hp -= first + (100 + 1.3 * sh["ad_bonus"]) + 0.25 * self.STACKS
+        self.assertAlmostEqual(bd["botrk"], first + 0.06 * hp, places=6)
+
+    def test_navori_flickerblade_shaves_q_on_its_own_cast(self):
+        # level 1: Super Scorcher Breath alone (rank 1, 5.5 s). Its cast is an
+        # on-attack effect, so Navori shaves 15% off the cooldown it just started,
+        # and every attack 15% off what is left of it
+        sh = self.sheet(["navori flickerblade"], level=1)
+        period = 1 / sh["attack_speed"]
+        qcast = 0.25 * 0.638 / sh["attack_speed"]
+        ready = 5.5 * 100 / (100 + sh["haste"]) * 0.85
+        k = 1
+        while k * period < ready:
+            ready = k * period + (ready - k * period) * 0.85
+            k += 1
+        # it waits for the attack its cast would hold up
+        while ready + qcast > k * period:
+            ready = max(ready, k * period)
+            k += 1
+            if ready + qcast <= k * period:
+                break
+        # the fireball: 60, and Navori's 25% critical strike chance scales it
+        fireball = 60 * (1 + 0.75 * sh["crit_chance"] / 100 * (sh["crit_damage"] / 100 - 1))
+        q = self.sim(["navori flickerblade"], ready - 1e-6, level=1, use_ult=False)
+        self.assertAlmostEqual(q["breakdown"]["Q"], fireball, places=9)
+        q = self.sim(["navori flickerblade"], ready + 1e-6, level=1, use_ult=False)
+        self.assertAlmostEqual(q["breakdown"]["Q"], 2 * fireball, places=9)
+        # without Navori the second waits out the whole 5.5 s
+        self.assertGreater(5.5, ready + 1)
+
+    def test_flap_flap_flaps_bolts_follow_the_stacks(self):
+        # five, and one per 100 stacks rounded down; the max order learns it at 13
+        self.assertEqual(builds.skill_ranks(12, builds.kit_max_order(self.kit))["E"], 0)
+        for level, bolts in ((13, 7), (16, 7), (18, 8)):
+            sh = self.sheet([], level=level)
+            rank = builds.skill_ranks(level, builds.kit_max_order(self.kit))["E"]
+            bolt = [10, 15, 20, 25, 30][rank - 1] + 0.3 * sh["ad"]
+            self.assertEqual(5 + self.stacks(level) // 100, bolts)
+            e = self.sim([], 6.0, level=level, use_ult=False)["breakdown"]["E"]
+            self.assertAlmostEqual(e, bolts * bolt, places=9, msg=f"level {level}")
+
+    def test_spear_of_shojin_amplifies_the_riders_without_their_stacks(self):
+        # Focused Will: ability damage earns a stack and is amplified 3% a stack;
+        # the riders come from the innate, so they are amplified and earn none
+        sh = self.sheet(["spear of shojin"])
+        qcast = 0.25 * 0.638 / sh["attack_speed"]
+        at0 = self.sim(["spear of shojin"], 0.0, use_ult=False)["breakdown"]
+        self.assertAlmostEqual(at0["Q"], 100 + 1.3 * sh["ad_bonus"], places=9)   # no stack yet
+        self.assertAlmostEqual(at0["P"], 0.25 * 289 * 1.03, places=9)            # one, Q's
+        w = self.sim(["spear of shojin"], qcast + 1e-6, use_ult=False)["breakdown"]
+        self.assertAlmostEqual(w["W"], (100 + 0.6 * sh["ad_bonus"]) * 1.03, places=9)
+        self.assertAlmostEqual(w["W explosion"], (125 + 0.5 * sh["ad_bonus"]) * 1.06, places=9)
+        self.assertAlmostEqual(w["P"] - at0["P"], 0.55 * 291 * 1.09, places=9)
 
 
 if __name__ == "__main__":
