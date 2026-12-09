@@ -1624,6 +1624,31 @@ class TestTwitchEngine(unittest.TestCase):
         r = self.sim(16, ["profane hydra"], duration=0.1, use_ult=False)
         self.assertAlmostEqual(r["breakdown"]["active"], 0.8 * sheet["ad"])
 
+    def test_dusk_and_dawn_lands_the_on_hits_again_later(self):
+        # Spray and Pray primes Spellblade at the opening and the attack at
+        # t = 0 spends it. Dusk and Dawn applies the on-hit effects again
+        # reapplyDelayS later (meraki: "after a 0.2-second delay"), not with
+        # the attack: Nashor's Tooth procs once until then, twice from then on
+        items = ["dusk and dawn", "nashors tooth"]
+        _, sheet = self.resolve(16, items)
+        oh = self.effects[3115]["onhit"][0]
+        nashors = oh["base"] + oh["apRatio"] * sheet["ap"]
+        delay = self.effects[2510]["spellblade"]["reapplyDelayS"]
+        self.assertEqual(delay, 0.2)
+        for t, procs in ((0.0, 1), (delay - 0.01, 1), (delay, 2)):
+            r = self.sim(16, items, duration=t, use_ult=True)
+            self.assertEqual(r["attacks"], 1, t)
+            self.assertIn("spellblade", r["breakdown"])
+            self.assertAlmostEqual(r["breakdown"]["onhit"], procs * nashors, places=9, msg=t)
+
+    def test_dusk_and_dawn_delay_must_end_inside_spellblade_cooldown(self):
+        # one second pass is due at a time only while the delay is shorter
+        # than the cooldown between empowered attacks
+        effects = copy.deepcopy(self.effects)
+        effects[2510]["spellblade"]["reapplyDelayS"] = effects[2510]["spellblade"]["icdS"]
+        with self.assertRaisesRegex(ValueError, "reapplyDelayS"):
+            self.sim(16, ["dusk and dawn"], duration=1.0, effects=effects)
+
     def test_full_pool_and_dashboard_notes(self):
         self.assertEqual(builds.champion_pool(self.kit, self.effects), builds.DEFAULT_POOL)
         meta = builds.api_builds_meta()

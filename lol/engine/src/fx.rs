@@ -3,7 +3,7 @@
 //! into one `Fx` (builds.py's merge_effects: list-valued effects concatenate
 //! in item order, same-named unique passives keep the first).
 
-use pyo3::exceptions::PyKeyError;
+use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::sync::{OnceLock, RwLock};
@@ -137,7 +137,12 @@ pub struct Spellblade {
     pub per_crit_chance_pct: f64,
     pub icd_s: f64,
     pub dtype: DType,
+    /// Dusk and Dawn: the empowered attack's on-hit effects land a second
+    /// time, `reapply_delay_s` after it (the engine's `Kind::Reapply`).
     pub reapply_onhit: bool,
+    /// Under `icd_s`, so one empowered attack's second pass is always in
+    /// before the next empowered attack can start (0 without a reapply).
+    pub reapply_delay_s: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -493,13 +498,22 @@ fn getnum(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<f64>> {
 fn parse_singletons(d: &Bound<'_, PyDict>) -> PyResult<Singletons> {
     let mut s = Singletons::default();
     if let Some(x) = getfx(d, "spellblade")? {
+        let icd_s = reqf(&x, "icdS")?;
+        let reapply_onhit = truthy(&x, "reapplyOnhit")?;
+        let reapply_delay_s = if reapply_onhit { reqf(&x, "reapplyDelayS")? } else { 0.0 };
+        if reapply_onhit && !(0.0..icd_s).contains(&reapply_delay_s) {
+            return Err(PyValueError::new_err(format!(
+                "spellblade: reapplyDelayS {reapply_delay_s} must be at least 0 and under \
+                 icdS {icd_s}, so one second pass is due at a time")));
+        }
         s.spellblade = Some(Spellblade {
             base_ad_ratio: reqf(&x, "baseAdRatio")?,
             ap_ratio: reqf(&x, "apRatio")?,
             per_crit_chance_pct: getf(&x, "perCritChancePct", 0.0)?,
-            icd_s: reqf(&x, "icdS")?,
+            icd_s,
             dtype: dtype_of(&x)?,
-            reapply_onhit: truthy(&x, "reapplyOnhit")?,
+            reapply_onhit,
+            reapply_delay_s,
         });
     }
     if let Some(x) = getfx(d, "asStacking")? {

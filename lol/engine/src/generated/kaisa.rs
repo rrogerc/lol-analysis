@@ -245,6 +245,9 @@ struct Lookahead {
     seething: i64,
     sb_primed: bool,
     sb_icd_until: f64,
+    /// Dusk and Dawn's second pass of on-hit effects (INF: none due), as the
+    /// engine's `st.sb_reapply_at`.
+    sb_reapply_at: f64,
     post_r_attacks: i64,
     q_ready: f64,
     w_ready: f64,
@@ -665,7 +668,8 @@ impl GenDriver {
                     + sb.per_crit_chance_pct * sheet.crit_chance;
                 self.sim_deal(e, lk, t_start, t, raw, sb.dtype, false, false, false, 1.0);
                 if sb.reapply_onhit {
-                    self.sim_onhits(e, lk, t_start, t, &mut skip_cw);
+                    // Dusk and Dawn: the second pass lands later (kind 7 below)
+                    lk.sb_reapply_at = t + sb.reapply_delay_s;
                 }
             }
         }
@@ -730,6 +734,7 @@ impl GenDriver {
             seething: e.st.seething,
             sb_primed: e.st.sb_primed,
             sb_icd_until: e.st.sb_icd_until,
+            sb_reapply_at: e.st.sb_reapply_at,
             post_r_attacks: e.st.post_r_attacks,
             q_ready: e.st.q_ready,
             w_ready: self.s.w_ready,
@@ -779,6 +784,11 @@ impl GenDriver {
             } else {
                 INF
             };
+            let t_re = if lk.sb_reapply_at <= t_horizon + 1e-9 {
+                lk.sb_reapply_at
+            } else {
+                INF
+            };
             let t_wl = if w_casting && t_w_land <= t_horizon + 1e-9 {
                 t_w_land
             } else {
@@ -813,6 +823,10 @@ impl GenDriver {
             if t_ss < t_next {
                 t_next = t_ss;
                 kind = 2;
+            }
+            if t_re < t_next {
+                t_next = t_re;
+                kind = 7;
             }
             if t_v0 < t_next {
                 t_next = t_v0;
@@ -869,6 +883,10 @@ impl GenDriver {
                     let amt = ss.base + ss.ap_ratio * e.p.sheet.ap;
                     self.sim_deal(e, &mut lk, t_now, cur_t, amt, ss.dtype, false, false, false, 1.0);
                 }
+            } else if kind == 7 {
+                lk.sb_reapply_at = INF;
+                let mut skip_cw = false;
+                self.sim_onhits(e, &mut lk, t_now, cur_t, &mut skip_cw);
             } else if kind == 3 {
                 self.sim_step_volley(e, &mut lk, 0, t_now, cur_t);
             } else if kind == 4 {

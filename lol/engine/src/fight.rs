@@ -36,6 +36,11 @@ pub enum Kind {
     /// engine makes that one at t=0). Last at an instant, so the cheaper
     /// casts due then go first.
     RCast,
+    /// Dusk and Dawn's second pass of on-hit effects, `reapplyDelayS` after
+    /// the empowered attack. After every other named kind, so it leaves the
+    /// old ties as they were; before a generated driver's own events, so a
+    /// stack it applies is there for an impact due at the same instant.
+    Reapply,
     /// A generated driver's own timed event (engine/src/generated/): it numbers
     /// its events itself, and at one instant the lower number goes first.
     /// After every named kind, so no hand-written fight can see one.
@@ -237,6 +242,9 @@ pub struct St {
     pub mal_tick: f64,
     pub sb_primed: bool,
     pub sb_icd_until: f64,
+    /// When Dusk and Dawn's second pass of on-hit effects lands (INF: none
+    /// due). One slot is enough: the delay is under Spellblade's cooldown.
+    pub sb_reapply_at: f64,
     pub flurry_until: f64,
     pub flurry_ready: f64,
     pub ss_at: f64,
@@ -334,7 +342,8 @@ const R_WCAST: u32 = 10 << 16;
 const R_ECAST: u32 = 11 << 16;
 const R_VENOM: u32 = 12 << 16;
 const R_RCAST: u32 = 13 << 16;
-const R_EV: u32 = 14 << 16;
+const R_REAPPLY: u32 = 14 << 16;
+const R_EV: u32 = 15 << 16;
 
 #[inline(always)]
 fn rank_of(k: Kind) -> u32 {
@@ -356,6 +365,7 @@ fn rank_of(k: Kind) -> u32 {
         Kind::ECast => R_ECAST,
         Kind::Venom => R_VENOM,
         Kind::RCast => R_RCAST,
+        Kind::Reapply => R_REAPPLY,
         Kind::Ev(i) => R_EV | i as u32,
     }
 }
@@ -377,6 +387,7 @@ fn kind_of(rank: u32) -> Kind {
         11 => Kind::ECast,
         12 => Kind::Venom,
         13 => Kind::RCast,
+        14 => Kind::Reapply,
         _ => Kind::Ev((rank & 0xFFFF) as u8),
     }
 }
@@ -389,7 +400,7 @@ fn check_rank_order() {
     ONCE.call_once(|| {
         let all: Vec<Kind> = [Kind::Attack, Kind::ECharge, Kind::ERelease, Kind::Mal, Kind::Q,
                               Kind::R, Kind::Ss, Kind::WTick, Kind::Cloud, Kind::WCast,
-                              Kind::ECast, Kind::Venom, Kind::RCast]
+                              Kind::ECast, Kind::Venom, Kind::RCast, Kind::Reapply]
             .into_iter()
             .chain((0..9).map(Kind::Burn))
             .chain((0..9).map(Kind::Ev))
@@ -885,6 +896,7 @@ impl<'a> Prep<'a> {
             mal_tick: 0.0,
             sb_primed: false,
             sb_icd_until: -1.0,
+            sb_reapply_at: INF,
             flurry_until: -1.0,
             flurry_ready: 0.0,
             ss_at: INF,
@@ -1611,6 +1623,16 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
+    /// Dusk and Dawn: the hit that just consumed Spellblade has its on-hit
+    /// effects land a second time, the item's `reapplyDelayS` from now (the
+    /// engine's `Kind::Reapply`, which applies them as an attack does). A
+    /// driver whose own hit consumes Spellblade calls this where the item
+    /// says so (`reapply_onhit`), rather than applying them again itself.
+    pub fn queue_onhit_reapply(&mut self) {
+        let sb = self.p.fx.s.spellblade.as_ref().expect("a Spellblade to reapply");
+        self.st.sb_reapply_at = self.st.t + sb.reapply_delay_s;
+    }
+
     /// Muramana's Shock: bonus physical damage per damaging ability cast.
     pub fn ability_cast_proc(&mut self) {
         let fx: &'a Fx = self.p.fx;
@@ -1830,8 +1852,8 @@ impl<'a, 'p> Engine<'a, 'p> {
             self.st.sb_primed = false;
             self.st.sb_icd_until = t + icd;
             if reapply {
-                // Dusk and Dawn: on-hits land twice
-                self.apply_onhits(drv);
+                // Dusk and Dawn: on-hits land again, a moment later
+                self.queue_onhit_reapply();
             }
         }
         if kraken_now {
@@ -1934,6 +1956,7 @@ impl<'a> Prep<'a> {
         let bounded = stop_after < duration;
         let has_mal = e.flags & F_ULT_BURN != 0;
         let has_ss = e.flags & F_STORMSURGE != 0;
+        let has_reapply = fx.s.spellblade.as_ref().is_some_and(|sb| sb.reapply_onhit);
         let n_burns = self.n_burns;
         let mut evs: Events = [(INF, Kind::ECharge); MAX_EVENTS];
         // a driver whose event keeps coming due at the same instant without
@@ -1984,6 +2007,14 @@ impl<'a> Prep<'a> {
             if x < t_next || (x == t_next && R_R < best) {
                 t_next = x;
                 best = R_R;
+            }
+            if has_reapply {
+                // as for Mal: `sb_reapply_at` stays INF without Dusk and Dawn
+                let x = e.st.sb_reapply_at;
+                if x < t_next || (x == t_next && R_REAPPLY < best) {
+                    t_next = x;
+                    best = R_REAPPLY;
+                }
             }
             // so Q casts the moment it's ready, not at the next event
             let q_at = drv.q_at(&e);
@@ -2052,6 +2083,10 @@ impl<'a> Prep<'a> {
                     }
                 }
                 R_Q => {}
+                R_REAPPLY => {
+                    e.st.sb_reapply_at = INF;
+                    e.apply_onhits(drv);
+                }
                 _ => drv.on_event(&mut e, kind_of(best)),
             }
         }

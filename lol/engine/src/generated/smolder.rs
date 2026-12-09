@@ -392,7 +392,8 @@ impl GenDriver {
                 e.st.sb_primed = false;
                 e.st.sb_icd_until = t + sb.icd_s;
                 if sb.reapply_onhit {
-                    self.apply_onhits(e);
+                    // Dusk and Dawn: the engine lands the second pass later
+                    e.queue_onhit_reapply();
                 }
             }
         }

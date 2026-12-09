@@ -1642,6 +1642,18 @@ class TestSmolderDriver(unittest.TestCase):
         hp -= first + (100 + 1.3 * sh["ad_bonus"]) + 0.25 * self.STACKS
         self.assertAlmostEqual(bd["botrk"], first + 0.06 * hp, places=6)
 
+    def test_dusk_and_dawn_lands_the_breath_s_on_hits_again_later(self):
+        # the attack at t = 0, then Super Scorcher Breath, whose cast primes
+        # Spellblade and whose hit spends it: Dusk and Dawn's second pass of
+        # the hit's on-hit effects is the engine's, reapplyDelayS later
+        items = ["dusk and dawn", "nashors tooth"]
+        nashors = 15 + 0.15 * self.sheet(items)["ap"]
+        delay = self.effects[2510]["spellblade"]["reapplyDelayS"]
+        for t, procs in ((0.0, 2), (delay - 0.01, 2), (delay, 3)):
+            bd = self.sim(items, t, use_ult=False)["breakdown"]
+            self.assertIn("spellblade", bd)
+            self.assertAlmostEqual(bd["onhit"], procs * nashors, places=9, msg=t)
+
     def test_navori_flickerblade_shaves_q_on_its_own_cast(self):
         # level 1: Super Scorcher Breath alone (rank 1, 5.5 s). Its cast is an
         # on-attack effect, so Navori shaves 15% off the cooldown it just started,

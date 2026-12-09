@@ -229,3 +229,29 @@ more each. Of the fights the two files share, those against `tiny` and
 `wall`, whose targets the generator owns, are identical wherever the model
 did not move: Vladimir's 52 without the ult and Kassadin's 24. All five
 enumeration runs changed: their rows have a new shape.
+
+Regenerated on 2026-12-08 for one deliberate model change, at the fixtures'
+own item patch (`--patch 16.18`): Dusk and Dawn's Spellblade applies the
+empowered attack's on-hit effects a second time 0.2 s after it (meraki:
+"applies on-hit effects to the target again after a 0.2-second delay", now
+the item's `reapplyDelayS`), where the engine had applied them with the
+attack. The engine schedules that second pass as an event of its own
+(`Kind::Reapply`), after every other named kind at an instant, so no old tie
+moves. Kai'Sa's and Smolder's generated drivers, which these fixtures do not
+cover, take the same delay (`Engine::queue_onhit_reapply` for Super Scorcher
+Breath, and Kai'Sa's look-ahead); `test_codegen` pins them.
+
+Before regenerating, the old fixtures were replayed against the new engine:
+**171 of `engine-fights.json`'s 5,497 cases moved, every one of them a build
+holding Dusk and Dawn** (Kayle 95 of 114, Kassadin 55 of 91, Twitch 19 of 79,
+Vladimir 2 of 58), and all 5,155 cases without it came out byte for byte the
+same. The 171 Dusk and Dawn cases that held are 31 stop-after variants cut
+off before the kill either way, 13 fights in which Spellblade never procs,
+and 127 the delay does not change: the second pass lands before the kill and
+nothing reads when (108 show Spellblade's proc in their breakdown; 19 are
+recorded without one). Sheets and ranks did not move; merged effects gained
+`reapplyDelayS` in all 342 Dusk and Dawn cases. The new `engine-fights.json`
+holds the same 5,497 cases, and two Kayle stop-after variants also changed
+`stop_after`, which the generator sets from the base fight's kill time. No
+enumeration run's pool holds the item, so `enumerate.json` changed only in
+its provenance header.

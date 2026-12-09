@@ -163,6 +163,10 @@ path under `assumed` with the reason, and the check uses your number.
 - After an ability that deals damage on cast: `e.ability_cast_proc();` (Muramana)
   and `e.eclipse_hit();` once per cast, and `e.prime_spellblade();` for every
   ability cast, damaging or not (Sheen items).
+- A hit of the driver's own that consumes Spellblade as an attack does
+  (Smolder's Super Scorcher Breath) calls `e.queue_onhit_reapply()` where the
+  item has `reapply_onhit` (Dusk and Dawn): the engine lands the second pass of
+  on-hit effects the item's `reapply_delay_s` later, as it does after an attack.
 - `e.lockout()` delays the next attack by 0.25 s: for an ability that has no
   cast time but still interrupts attacking (a dash). A cast with a cast time
   calls `busy_for` instead (above); a true instant (an attack modifier, a
